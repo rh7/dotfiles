@@ -327,5 +327,25 @@
       # Omarchy 4 guest (Arch Linux ARM in UTM) — CLI only; Omarchy owns the desktop.
       "omarchy" = mkLinux { extraModules = [ ./configurations/linux/omarchy.nix ]; };
     };
+
+    # ── Browser OS (unkernel) CLI set ───────────────────────────────────────
+    # The package lists are lib/browser-packages.nix (why each package, the
+    # substitutions against the Mac set, and what `core` leaves out).
+    # rh7/unkernel-lab packs one of these into its aarch64-linux root file
+    # system image, e.g. `nix build github:rh7/dotfiles#browser-core`.
+    # Nothing else in this flake uses them.
+    packages.aarch64-linux =
+      let
+        pkgs = nixpkgs.legacyPackages.aarch64-linux;
+        browser = import ./lib/browser-packages.nix pkgs;
+        browserEnv = name: paths: pkgs.buildEnv {
+          inherit name paths;
+          pathsToLink = [ "/bin" "/share" "/etc" ];
+        };
+      in {
+        browser-core = browserEnv "browser-core" browser.core;
+        browser-core-full = browserEnv "browser-core-full" browser.full;
+        browser-agent = browserEnv "browser-agent" browser.agent;
+      };
   };
 }
