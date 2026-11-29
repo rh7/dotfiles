@@ -329,22 +329,23 @@
     };
 
     # ── Browser OS (unkernel) CLI set ───────────────────────────────────────
-    # The package list is lib/browser-packages.nix (why each package, and the
-    # substitutions against the Mac set). rh7/unkernel-lab packs one of these
-    # into its aarch64-linux root file system image, e.g.
-    #   nix build github:rh7/dotfiles#packages.aarch64-linux.browser-core
+    # The package lists are lib/browser-packages.nix (why each package, the
+    # substitutions against the Mac set, and what `core` leaves out).
+    # rh7/unkernel-lab packs one of these into its aarch64-linux root file
+    # system image, e.g. `nix build github:rh7/dotfiles#browser-core`.
     # Nothing else in this flake uses them.
     packages.aarch64-linux =
       let
         pkgs = nixpkgs.legacyPackages.aarch64-linux;
-        browserPackages = import ./lib/browser-packages.nix pkgs;
+        browser = import ./lib/browser-packages.nix pkgs;
         browserEnv = name: paths: pkgs.buildEnv {
           inherit name paths;
           pathsToLink = [ "/bin" "/share" "/etc" ];
         };
       in {
-        browser-core = browserEnv "browser-core" browserPackages;
-        browser-core-node = browserEnv "browser-core-node" (browserPackages ++ [ pkgs.nodejs_22 ]);
+        browser-core = browserEnv "browser-core" browser.core;
+        browser-core-node = browserEnv "browser-core-node" (browser.core ++ [ pkgs.nodejs_22 ]);
+        browser-core-full = browserEnv "browser-core-full" browser.full;
       };
   };
 }
