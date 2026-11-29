@@ -2,7 +2,8 @@
 #
 # unkernel (https://github.com/pithings/unkernel) runs an aarch64 Linux in a
 # browser tab. rh7/unkernel-lab builds its root file system image from the
-# flake outputs packages.aarch64-linux.browser-core{,-full,-node} (flake.nix):
+# flake outputs packages.aarch64-linux.browser-core{,-full,-node} and
+# browser-agent (flake.nix):
 # buildEnvs of these lists from this flake's own nixpkgs, so one flake.lock
 # update moves the Macs, the Linux hosts and the browser image together.
 #
@@ -22,7 +23,7 @@
 #                   full: python312, the version development.nix pins
 #
 # Measured in rh7/unkernel-lab (X1c, zstd level 19): core ≈ 97 MB image,
-# full ≈ 208 MB.
+# full ≈ 208 MB; agent: see below.
 #
 # Used only by those flake outputs: no darwinConfiguration, NixOS or
 # home-manager config imports this file.
@@ -77,4 +78,12 @@ in
   # gnupg, git-lfs, man-db, texinfo, nix-zsh-completions. Node is the separate
   # browser-core-node output (nodejs_22, as development.nix).
   full = base ++ (with pkgs; [ python312 uv sops age zellij gh ]);
+
+  # browser-agent: core plus an agent runtime for the in-tab agent canvas.
+  # nodejs_22 (≥ 22.19, as development.nix) for npm-installed agents, and Pi
+  # (pi-coding-agent, earendil-works/pi, the npm @earendil-works/pi-coding-agent)
+  # as nixpkgs packages it (0.84.2 at this flake.lock). That package runs on its
+  # own nodejs (24.x), so this set carries two Nodes; swapping nodejs_22 for
+  # `nodejs` would share Pi's.
+  agent = base ++ (with pkgs; [ python3Minimal nodejs_22 pi-coding-agent ]);
 }

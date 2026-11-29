@@ -346,6 +346,7 @@
         browser-core = browserEnv "browser-core" browser.core;
         browser-core-node = browserEnv "browser-core-node" (browser.core ++ [ pkgs.nodejs_22 ]);
         browser-core-full = browserEnv "browser-core-full" browser.full;
+        browser-agent = browserEnv "browser-agent" browser.agent;
       };
   };
 }
