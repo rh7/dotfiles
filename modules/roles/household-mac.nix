@@ -210,6 +210,7 @@ in
   # (homebrew.user must still be able to write /Applications).
   homebrew.casks = [
     "superwhisper"   # dictation (self-updating)
+    "anomaly-hex"    # Hex — on-device dictation (self-updating); app + a `hex` symlink in the brew prefix, no pkg/sudo. Also in profiles/core.nix, which household Macs do not import
   ];
 
   # Signed software never triggers the firewall's "Do you want the application

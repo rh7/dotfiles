@@ -17,6 +17,7 @@
     #             # productivity.nix. Keep it undeclared; see the note there.
     "tailscale-app"
     "herdr-app"       # herdr desktop app (terminals + coding agents); its runtime herdr-core is installed in postActivation below; CLI `herdr` comes from common.nix
+    "anomaly-hex"     # Hex — on-device voice dictation (self-updating; arm64, macOS 15+). Official cask, NOT the vendor tap's `anomalyco/tap/hex`
     # dia — no Homebrew cask / not on App Store; auto-installed from the official DMG in postActivation below
     # speedtest — Mac App Store only, not in Homebrew
   ];

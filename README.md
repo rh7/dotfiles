@@ -445,7 +445,7 @@ modules/
     fleet-launcher.nix                 # /usr/local/libexec/rh7-fleet-launcher: ONE binary for the audit + restic jobs (optional Full Disk Access grant)
     fleet-audit.nix                    # daily audit scheduler: home-manager LaunchAgent (default) or, household, a system LaunchDaemon run as the primary user
     profiles/                          # Composable app sets (Homebrew casks/brews)
-      core.nix                         #   1password, chrome, arc, raycast, tailscale
+      core.nix                         #   1password, chrome, arc, raycast, tailscale, hex
       dev-apps.nix                     #   cursor, ghostty, zed, orbstack, wezterm
       communication.nix                #   telegram, signal, discord, whatsapp, proton-mail, canary mail
       productivity.nix                 #   notion, linear, superhuman, granola
