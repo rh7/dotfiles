@@ -19,7 +19,7 @@
   # (nixpkgs), the `mole` formula and the grandperspective, pearcleaner and
   # puremac casks — all NEW here, all plain `app` artifacts — plus `gh` in the
   # system profile (modules/darwin/profiles/base-cli.nix), and the household
-  # role's superwhisper cask (modules/roles/household-mac.nix).
+  # role's superwhisper and anomaly-hex casks (modules/roles/household-mac.nix).
   # Every cask here is a plain `app` artifact — no pkg installer — so
   # installing or upgrading one needs no sudo PROVIDED homebrew.user can write
   # /Applications (an admin) and owns the existing bundle. Otherwise Homebrew
