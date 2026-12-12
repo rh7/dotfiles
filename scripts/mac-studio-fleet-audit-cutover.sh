@@ -79,7 +79,7 @@ require_gui_domain() {
 
 strict_parse() {
   local plist=$1
-  "$PYTHON3" - "$plist" <<'PY'
+  "$PYTHON3" - "$plist" <<'PY' || return 1
 import plistlib
 import sys
 
@@ -88,14 +88,14 @@ with open(sys.argv[1], "rb") as handle:
 assert isinstance(value, dict), "plist root must be a dictionary"
 PY
   if [[ -n "$PLUTIL" && -x "$PLUTIL" ]]; then
-    "$PLUTIL" -lint "$plist" >/dev/null
+    "$PLUTIL" -lint "$plist" >/dev/null || return 1
   fi
 }
 
 validate_agent_backup() {
   local plist=$1
-  strict_parse "$plist"
-  "$PYTHON3" - "$plist" <<'PY'
+  strict_parse "$plist" || return 1
+  "$PYTHON3" - "$plist" <<'PY' || return 1
 import plistlib
 import sys
 
@@ -108,8 +108,8 @@ PY
 
 validate_daemon_plist() {
   local plist=$1
-  strict_parse "$plist"
-  "$PYTHON3" - "$plist" <<'PY'
+  strict_parse "$plist" || return 1
+  "$PYTHON3" - "$plist" <<'PY' || return 1
 import plistlib
 import sys
 
@@ -213,9 +213,9 @@ normalize_daemon_metadata() {
 }
 
 verify_daemon_loaded() {
-  validate_daemon_plist "$DAEMON"
-  require_metadata "$DAEMON" "$DAEMON_USER:$DAEMON_GROUP:644" "daemon plist"
-  "$LAUNCHCTL" print "system/$LABEL" >/dev/null
+  validate_daemon_plist "$DAEMON" || return 1
+  require_metadata "$DAEMON" "$DAEMON_USER:$DAEMON_GROUP:644" "daemon plist" || return 1
+  "$LAUNCHCTL" print "system/$LABEL" >/dev/null || return 1
 }
 
 verify() {
@@ -276,11 +276,11 @@ restore_previous_daemon() {
   fi
 
   if [[ $system_was_loaded == 1 ]]; then
-    "$INSTALL" -m 0644 -o "$DAEMON_USER" -g "$DAEMON_GROUP" "$previous_daemon" "$DAEMON"
-    "$LAUNCHCTL" bootstrap system "$DAEMON"
-    verify_daemon_loaded
+    "$INSTALL" -m 0644 -o "$DAEMON_USER" -g "$DAEMON_GROUP" "$previous_daemon" "$DAEMON" || return 1
+    "$LAUNCHCTL" bootstrap system "$DAEMON" || return 1
+    verify_daemon_loaded || return 1
   else
-    "$RM" -f "$DAEMON"
+    "$RM" -f "$DAEMON" || return 1
   fi
 }
 

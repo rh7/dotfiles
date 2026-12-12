@@ -5,6 +5,9 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 SCRIPT="$REPO/scripts/mac-studio-fleet-audit-cutover.sh"
 T=$(mktemp -d /tmp/studio-audit-cutover.XXXXXX)
 trap 'rm -rf "$T"' EXIT
+PYTHON3=$(command -v python3)
+REAL_INSTALL=$(command -v install)
+export PYTHON3 REAL_INSTALL
 
 pass=0
 fail=0
@@ -18,7 +21,7 @@ check() {
   fi
 }
 file_mode() {
-  /usr/bin/python3 - "$1" <<'PY'
+  "$PYTHON3" - "$1" <<'PY'
 import os
 import stat
 import sys
@@ -94,13 +97,41 @@ esac
 STUB
 chmod +x "$T/root/bin/launchctl"
 
+cat >"$T/root/bin/install" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+args=("$@")
+count=${#args[@]}
+source=${args[$((count - 2))]}
+target=${args[$((count - 1))]}
+if [[ ${RH7_INSTALL_FAIL_RESTORE_TARGET:-} == "$target" ]]; then
+  case "$source" in
+    "${TMPDIR:-/tmp}"/rh7-fleet-audit-daemon.*) exit 48 ;;
+  esac
+fi
+"$REAL_INSTALL" "$@"
+if [[ ${RH7_INSTALL_CORRUPT_SOURCE:-} == "$source" && ${RH7_INSTALL_CORRUPT_TARGET:-} == "$target" ]]; then
+  "$PYTHON3" - "$target" <<'PY'
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as handle:
+    plist = plistlib.load(handle)
+plist["RunAtLoad"] = True
+with open(sys.argv[1], "wb") as handle:
+    plistlib.dump(plist, handle)
+PY
+fi
+STUB
+chmod +x "$T/root/bin/install"
+
 export RH7_CUTOVER_TESTING=1 RH7_CUTOVER_TEST_ROOT="$T/root"
 export RH7_CUTOVER_TEST_HOME="$T/home" RH7_CUTOVER_TEST_UID=501
 RH7_CUTOVER_TEST_USER=$(id -un)
 RH7_CUTOVER_TEST_GROUP=$(id -gn)
 export RH7_CUTOVER_TEST_USER RH7_CUTOVER_TEST_GROUP
 export RH7_LAUNCHCTL_STATE="$T/state" RH7_LAUNCHCTL_LOG="$T/launchctl.log"
-export CHOWN
+export CHOWN INSTALL="$T/root/bin/install"
 CHOWN=$(command -v chown)
 
 agent="$T/home/Library/LaunchAgents/com.rh7.collector-runner.plist"
@@ -134,7 +165,7 @@ cat >"$daemon_source" <<'PLIST'
 </dict></plist>
 PLIST
 
-/usr/bin/python3 - "$daemon_source" "$replacement_source" <<'PY'
+"$PYTHON3" - "$daemon_source" "$replacement_source" <<'PY'
 import plistlib
 import sys
 
@@ -166,6 +197,7 @@ reset_case() {
   : >"$RH7_LAUNCHCTL_LOG"
   touch "$gui_domain"
   unset RH7_BOOTOUT_STUCK_TARGET RH7_BOOTOUT_DELAY_POLLS RH7_BOOTSTRAP_FAIL_TARGET RH7_BOOTSTRAP_FAIL_ONCE
+  unset RH7_INSTALL_CORRUPT_SOURCE RH7_INSTALL_CORRUPT_TARGET RH7_INSTALL_FAIL_RESTORE_TARGET
 }
 
 stage_daemon() {
@@ -281,6 +313,32 @@ check "failed post-cutover install restores daemon file" "$(cmp -s "$daemon" "$T
 check "failed post-cutover install restores loaded config" "$(cmp -s "$system_job" "$T/daemon-before-install" && echo same || echo changed)" same
 check "failed post-cutover install does not invent a live agent" "$([[ -e "$agent" ]] && echo yes || echo no)" no
 
+# Validation failures after bootstrap must enter recovery before the working
+# GUI scheduler is retired. This exercises function calls made under `!`.
+reset_case
+make_agent "$agent" semantic-verification-guard
+touch "$gui_job"
+stage_daemon 0644
+cp "$daemon" "$T/daemon-before-semantic-failure"
+export RH7_INSTALL_CORRUPT_SOURCE="$replacement_source" RH7_INSTALL_CORRUPT_TARGET="$daemon"
+fails "install surfaces post-bootstrap semantic validation failure" bash "$SCRIPT" install "$replacement_source"
+check "semantic failure keeps the gui job" "$([[ -f "$gui_job" ]] && echo loaded || echo gone)" loaded
+check "semantic failure keeps the live agent" "$([[ -f "$agent" ]] && echo yes || echo no)" yes
+check "semantic failure restores daemon file" "$(cmp -s "$daemon" "$T/daemon-before-semantic-failure" && echo same || echo changed)" same
+check "semantic failure restores loaded config" "$(cmp -s "$system_job" "$T/daemon-before-semantic-failure" && echo same || echo changed)" same
+
+# If the prior daemon snapshot cannot be copied back, recovery must stop and
+# must not bootstrap the still-installed replacement as though it were prior.
+reset_case
+make_agent "$backup" restore-copy-failure
+chmod 0600 "$backup"
+stage_daemon 0644
+export RH7_BOOTSTRAP_FAIL_TARGET=system/com.rh7.collector-runner RH7_BOOTSTRAP_FAIL_ONCE=1
+export RH7_INSTALL_FAIL_RESTORE_TARGET="$daemon"
+fails "install surfaces prior-daemon restore copy failure" bash "$SCRIPT" install "$replacement_source"
+check "restore copy failure leaves replacement unloaded" "$([[ -f "$system_job" ]] && echo loaded || echo gone)" gone
+check "restore copy failure does not bootstrap unrestored plist" "$(grep -c '^bootstrap system ' "$RH7_LAUNCHCTL_LOG" || true)" 1
+
 # Slow system bootout is bounded and completes before the replacement bootstrap.
 reset_case
 make_agent "$agent" slow-install
@@ -366,7 +424,7 @@ good "verify accepts the complete daemon contract"
 chmod 0444 "$daemon"
 fails "verify rejects wrong daemon mode" bash "$SCRIPT" verify
 chmod 0644 "$daemon"
-/usr/bin/python3 - "$daemon" <<'PY'
+"$PYTHON3" - "$daemon" <<'PY'
 import plistlib
 import sys
 with open(sys.argv[1], "rb") as handle:
