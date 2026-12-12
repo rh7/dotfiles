@@ -74,6 +74,8 @@ let
 
   label = "com.rh7.collector-runner";
   scheduler = if isDarwin then osConfig.services.rh7.fleetAudit.scheduler else "user-agent";
+  preserveUserAgentForCutover =
+    if isDarwin then osConfig.services.rh7.fleetAudit.preserveUserAgentForCutover else false;
 
   # Load-bearing PATH (Linux; on macOS the rh7-fleet-audit wrapper in
   # fleet-launcher.nix sets its own): collector-runner itself needs
@@ -112,21 +114,37 @@ in
   # that refuses to boot out fails activation with its plist kept, instead of
   # running beside the daemon until logout. launchctl + ~/Library/LaunchAgents
   # only, so TCC-safe.
-  home.activation.retireUserAuditAgent = lib.mkIf (isDarwin && scheduler == "system-daemon") (
-    lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ] ''
-      agent="$HOME/Library/LaunchAgents/${label}.plist"
-      if /bin/launchctl print "gui/$UID/${label}" >/dev/null 2>&1 \
-        && ! run /bin/launchctl bootout "gui/$UID/${label}" \
-        && /bin/launchctl print "gui/$UID/${label}" >/dev/null 2>&1; then
-        errorEcho "rh7: cannot boot out gui/$UID/${label} — the old audit agent would run beside the system daemon; kept $agent, re-run the rebuild"
-        exit 1
-      fi
-      if [[ -e "$agent" || -L "$agent" ]]; then
-        run rm -f "$agent"
-        noteEcho "rh7: removed the ${label} LaunchAgent — the daily audit is the system daemon /Library/LaunchDaemons/${label}.plist"
-      fi
-    ''
-  );
+  home.activation.retireUserAuditAgent = lib.mkIf
+    (isDarwin && scheduler == "system-daemon" && !preserveUserAgentForCutover)
+    (
+      lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ] ''
+        agent="$HOME/Library/LaunchAgents/${label}.plist"
+        if /bin/launchctl print "gui/$UID/${label}" >/dev/null 2>&1 \
+          && ! run /bin/launchctl bootout "gui/$UID/${label}" \
+          && /bin/launchctl print "gui/$UID/${label}" >/dev/null 2>&1; then
+          errorEcho "rh7: cannot boot out gui/$UID/${label} — the old audit agent would run beside the system daemon; kept $agent, re-run the rebuild"
+          exit 1
+        fi
+        if [[ -e "$agent" || -L "$agent" ]]; then
+          run rm -f "$agent"
+          noteEcho "rh7: removed the ${label} LaunchAgent — the daily audit is the system daemon /Library/LaunchDaemons/${label}.plist"
+        fi
+      ''
+    );
+
+  # The Studio uses an attended post-switch cutover. Preserve a matching old
+  # generation's agent before setupLaunchAgents can remove it; the helper first
+  # proves the replacement system job is loaded and semantically correct.
+  home.activation.preserveUserAuditAgent = lib.mkIf
+    (isDarwin && scheduler == "system-daemon" && preserveUserAgentForCutover)
+    (
+      lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ] ''
+        agent="$HOME/Library/LaunchAgents/${label}.plist"
+        if [[ -e "$agent" || -L "$agent" ]]; then
+          run ${pkgs.bash}/bin/bash ${../../../scripts/mac-studio-fleet-audit-cutover.sh} preserve
+        fi
+      ''
+    );
 
   # Retire the legacy imperative com.rh7.audit agent when a host comes under nix
   # management. It has a different Label so the new agent won't supersede it, and

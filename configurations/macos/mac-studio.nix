@@ -27,6 +27,10 @@ in
   # Run without a GUI login. The shared fleet-audit module owns the daemon;
   # these are Studio-only environment, cwd and log-path requirements.
   services.rh7.fleetAudit.scheduler = "system-daemon";
+  # Verify the loaded daemon and privately preserve the working agent before
+  # Home Manager may clean up a matching old generation. A divergent agent is
+  # left live for the attended cutover, so activation cannot remove both jobs.
+  services.rh7.fleetAudit.preserveUserAgentForCutover = true;
   launchd.daemons.fleet-audit.serviceConfig = {
     EnvironmentVariables = {
       HOME = primaryHome;
@@ -38,16 +42,6 @@ in
     StandardOutPath = lib.mkForce "${primaryHome}/Library/Logs/${auditLabel}.out.log";
     StandardErrorPath = lib.mkForce "${primaryHome}/Library/Logs/${auditLabel}.err.log";
   };
-
-  # Preserve the old agent verbatim for rollback, stop a loaded gui/501 copy,
-  # wait until launchd confirms it is gone, then remove the live plist. The
-  # home-manager retirement is a second idempotent guard later in activation.
-  # nix-darwin owns the daemon plist, including root:wheel 0644 installation
-  # and system-domain bootstrap; no plist is templated here, so any injected
-  # values in the old agent remain in the rollback copy.
-  system.activationScripts.preActivation.text = lib.mkAfter ''
-    ${pkgs.bash}/bin/bash ${../../scripts/mac-studio-fleet-audit-cutover.sh} prepare
-  '';
 
   # ── Studio-only Homebrew boundary ────────────────────────────────────────
   # fleet-member-mac keeps homebrew.enable=false and cleanup remains "none",
@@ -113,6 +107,10 @@ in
   # and keep the host-baseline power check free of avoidable drift. A failure
   # warns instead of aborting the rest of activation.
   system.activationScripts.postActivation.text = ''
+    # nix-darwin copies read-only store plists as 0444. launchd accepts that,
+    # then this helper validates the loaded job and enforces the owner contract.
+    ${pkgs.bash}/bin/bash ${../../scripts/mac-studio-fleet-audit-cutover.sh} normalize
+
     if ! /usr/bin/pmset -a powernap 0; then
       echo "warning: pmset could not set powernap=0 (Power Nap)" >&2
     fi

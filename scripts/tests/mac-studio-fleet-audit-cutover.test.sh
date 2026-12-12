@@ -17,109 +17,322 @@ check() {
     bad "$1 (got '$2', want '$3')"
   fi
 }
+fails() {
+  local name=$1
+  shift
+  if "$@" >/dev/null 2>&1; then bad "$name"; else good "$name"; fi
+}
 
-mkdir -p "$T/root/bin" "$T/home/Library/LaunchAgents" "$T/root/Library/LaunchDaemons"
+mkdir -p "$T/root/bin" "$T/home/Library/LaunchAgents" "$T/root/Library/LaunchDaemons" "$T/state"
 
-for command in chown chmod sleep; do
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$T/root/bin/$command"
-  chmod +x "$T/root/bin/$command"
-done
-printf '#!/usr/bin/env bash\nexec /bin/cp "$@"\n' >"$T/root/bin/cp"
-printf '#!/usr/bin/env bash\nexec /bin/rm "$@"\n' >"$T/root/bin/rm"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$T/root/bin/plutil"
-printf '#!/usr/bin/env bash\nexec /usr/bin/python3 "$@"\n' >"$T/root/bin/python3"
-chmod +x "$T/root/bin/"{cp,rm,plutil,python3}
-
-cat >"$T/root/bin/install" <<'STUB'
+cat >"$T/root/bin/sleep" <<'STUB'
 #!/usr/bin/env bash
-if [[ "$1" == -d ]]; then mkdir -p "${@: -1}"; exit 0; fi
-source=${@: -2:1}; target=${@: -1}
-mkdir -p "$(dirname "$target")"
-cp "$source" "$target"
+exit 0
 STUB
-chmod +x "$T/root/bin/install"
-
-cat >"$T/root/bin/stat" <<'STUB'
-#!/usr/bin/env bash
-echo root:wheel:644
-STUB
-chmod +x "$T/root/bin/stat"
+chmod +x "$T/root/bin/sleep"
 
 cat >"$T/root/bin/launchctl" <<'STUB'
 #!/usr/bin/env bash
+set -euo pipefail
 echo "$*" >>"$RH7_LAUNCHCTL_LOG"
+command=${1:-}
 target=${2:-}
-case "$1" in
+key=${target//\//_}
+job="$RH7_LAUNCHCTL_STATE/$key"
+pending="$RH7_LAUNCHCTL_STATE/pending_$key"
+case "$command" in
   print)
-    [[ -f "$RH7_LAUNCHCTL_STATE/${target//\//_}" ]]
+    if [[ -f "$pending" ]]; then
+      count=$(<"$pending")
+      if [[ $count -le 1 ]]; then
+        rm -f "$pending" "$job"
+        exit 1
+      fi
+      printf '%s\n' "$((count - 1))" >"$pending"
+    fi
+    [[ -f "$job" ]]
     ;;
   bootout)
-    [[ "${RH7_BOOTOUT_STUCK:-}" == 1 ]] || rm -f "$RH7_LAUNCHCTL_STATE/${target//\//_}"
+    if [[ ${RH7_BOOTOUT_STUCK_TARGET:-} == "$target" ]]; then
+      exit 1
+    fi
+    if [[ ${RH7_BOOTOUT_DELAY_POLLS:-0} -gt 0 ]]; then
+      printf '%s\n' "$RH7_BOOTOUT_DELAY_POLLS" >"$pending"
+    else
+      rm -f "$job"
+    fi
     ;;
   bootstrap)
-    if [[ "$2" == system ]]; then target="system/com.rh7.collector-runner"; else target="$2/com.rh7.collector-runner"; fi
-    touch "$RH7_LAUNCHCTL_STATE/${target//\//_}"
+    if [[ $target == system ]]; then
+      target=system/com.rh7.collector-runner
+    else
+      [[ -f "$RH7_LAUNCHCTL_STATE/${target//\//_}" ]] || exit 125
+      target="$target/com.rh7.collector-runner"
+    fi
+    if [[ ${RH7_BOOTSTRAP_FAIL_TARGET:-} == "$target" ]]; then
+      exit 36
+    fi
+    job="$RH7_LAUNCHCTL_STATE/${target//\//_}"
+    [[ ! -f "$job" ]] || exit 37
+    touch "$job"
     ;;
+  *) exit 2 ;;
 esac
 STUB
 chmod +x "$T/root/bin/launchctl"
 
 export RH7_CUTOVER_TESTING=1 RH7_CUTOVER_TEST_ROOT="$T/root"
 export RH7_CUTOVER_TEST_HOME="$T/home" RH7_CUTOVER_TEST_UID=501
+RH7_CUTOVER_TEST_USER=$(id -un)
+RH7_CUTOVER_TEST_GROUP=$(id -gn)
+export RH7_CUTOVER_TEST_USER RH7_CUTOVER_TEST_GROUP
 export RH7_LAUNCHCTL_STATE="$T/state" RH7_LAUNCHCTL_LOG="$T/launchctl.log"
-mkdir -p "$RH7_LAUNCHCTL_STATE"
 
 agent="$T/home/Library/LaunchAgents/com.rh7.collector-runner.plist"
 backup="$agent.pre-daemon.bak"
-loaded="$RH7_LAUNCHCTL_STATE/gui_501_com.rh7.collector-runner"
+daemon="$T/root/Library/LaunchDaemons/com.rh7.collector-runner.plist"
+gui_domain="$RH7_LAUNCHCTL_STATE/gui_501"
+gui_job="$RH7_LAUNCHCTL_STATE/gui_501_com.rh7.collector-runner"
+system_job="$RH7_LAUNCHCTL_STATE/system_com.rh7.collector-runner"
+daemon_source="$T/daemon-source.plist"
 
-echo injected-value >"$agent"
-touch "$loaded"
-bash "$SCRIPT" prepare >/dev/null 2>&1
-check "prepare removes the live agent" "$([[ -e "$agent" ]] && echo yes || echo no)" no
-check "prepare preserves the plist verbatim" "$(cat "$backup")" injected-value
-check "prepare waits for gui agent to disappear" "$([[ -e "$loaded" ]] && echo loaded || echo gone)" gone
-if grep -q 'bootout gui/501/com.rh7.collector-runner' "$RH7_LAUNCHCTL_LOG"; then
-  good "prepare bootouts gui/501"
-else
-  bad "prepare bootouts gui/501"
-fi
-
-echo newer-agent >"$agent"
-bash "$SCRIPT" prepare >/dev/null 2>&1
-check "prepare never overwrites the rollback copy" "$(cat "$backup")" injected-value
-
-echo stuck-agent >"$agent"
-touch "$loaded"
-if RH7_BOOTOUT_STUCK=1 bash "$SCRIPT" prepare >/dev/null 2>&1; then
-  bad "prepare fails when the gui agent stays loaded"
-else
-  good "prepare fails when the gui agent stays loaded"
-fi
-check "failed prepare keeps the live agent" "$(cat "$agent")" stuck-agent
-rm -f "$loaded"
-
-daemon_source="$T/daemon.plist"
 cat >"$daemon_source" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>com.rh7.collector-runner</string>
+<key>ProgramArguments</key><array><string>/usr/local/libexec/rh7-fleet-launcher</string><string>audit</string></array>
 <key>UserName</key><string>rouvenheck</string>
+<key>GroupName</key><string>staff</string>
+<key>StartCalendarInterval</key><array><dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>17</integer></dict></array>
+<key>RunAtLoad</key><false/>
 <key>EnvironmentVariables</key><dict>
 <key>HOME</key><string>/Users/rouvenheck</string>
+<key>USER</key><string>rouvenheck</string>
+<key>LOGNAME</key><string>rouvenheck</string>
 <key>PATH</key><string>/etc/profiles/per-user/rouvenheck/bin:/usr/bin:/bin</string>
 </dict>
 <key>WorkingDirectory</key><string>/Users/rouvenheck</string>
+<key>StandardOutPath</key><string>/Users/rouvenheck/Library/Logs/com.rh7.collector-runner.out.log</string>
+<key>StandardErrorPath</key><string>/Users/rouvenheck/Library/Logs/com.rh7.collector-runner.err.log</string>
 </dict></plist>
 PLIST
-rm -f "$agent"
-bash "$SCRIPT" install "$daemon_source" >/dev/null
-check "install uses the system domain" "$([[ -e "$RH7_LAUNCHCTL_STATE/system_com.rh7.collector-runner" ]] && echo loaded || echo gone)" loaded
 
+make_agent() {
+  local path=$1 marker=$2
+  cat >"$path" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.rh7.collector-runner</string>
+<key>ProgramArguments</key><array><string>/bin/echo</string><string>$marker</string></array>
+<key>StartCalendarInterval</key><dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>17</integer></dict>
+<key>RunAtLoad</key><false/>
+</dict></plist>
+PLIST
+  chown "$RH7_CUTOVER_TEST_USER:$RH7_CUTOVER_TEST_GROUP" "$path"
+}
+
+reset_case() {
+  rm -rf "$T/state" "$T/home/Library/LaunchAgents" "$T/home/Library/Logs" "$T/root/Library/LaunchDaemons"
+  mkdir -p "$T/state" "$T/home/Library/LaunchAgents" "$T/root/Library/LaunchDaemons"
+  : >"$RH7_LAUNCHCTL_LOG"
+  touch "$gui_domain"
+  unset RH7_BOOTOUT_STUCK_TARGET RH7_BOOTOUT_DELAY_POLLS RH7_BOOTSTRAP_FAIL_TARGET
+}
+
+stage_daemon() {
+  cp "$daemon_source" "$daemon"
+  chown "$RH7_CUTOVER_TEST_USER:$RH7_CUTOVER_TEST_GROUP" "$daemon"
+  chmod "${1:-0444}" "$daemon"
+  touch "$system_job"
+}
+
+# A bad replacement must not disturb the working GUI job or create a backup.
+reset_case
+make_agent "$agent" working
+touch "$gui_job"
+printf 'not a plist\n' >"$daemon"
+touch "$system_job"
+fails "cutover rejects an invalid daemon before touching the agent" bash "$SCRIPT" cutover
+check "invalid cutover keeps the live agent" "$([[ -f "$agent" ]] && echo yes || echo no)" yes
+check "invalid cutover keeps the gui job" "$([[ -f "$gui_job" ]] && echo loaded || echo gone)" loaded
+check "invalid cutover creates no backup" "$([[ -e "$backup" ]] && echo yes || echo no)" no
+
+# Home Manager's pre-cleanup preservation proves the new system job, makes a
+# private rollback copy, and never stops the still-working agent.
+reset_case
+make_agent "$agent" activation-preserve
+stage_daemon 0444
+touch "$gui_job"
+bash "$SCRIPT" preserve >/dev/null
+check "activation preserve creates a private backup" "$(stat -f '%Lp' "$backup")" 600
+check "activation preserve keeps the live agent" "$([[ -f "$agent" ]] && echo yes || echo no)" yes
+check "activation preserve keeps the gui job" "$([[ -f "$gui_job" ]] && echo loaded || echo gone)" loaded
+
+reset_case
+make_agent "$agent" preserve-no-domain
+stage_daemon 0444
+touch "$gui_job"
+rm -f "$gui_domain"
+fails "activation preserve refuses without a gui domain" bash "$SCRIPT" preserve
+check "failed activation preserve creates no backup" "$([[ -e "$backup" ]] && echo yes || echo no)" no
+
+# The root post-activation step converts nix-darwin's healthy 0444 copy into
+# the required root-owned 0644 file without touching either scheduler job.
+reset_case
+make_agent "$agent" normalize-agent
+stage_daemon 0444
+touch "$gui_job"
+bash "$SCRIPT" normalize >/dev/null
+check "post-activation normalize sets daemon mode 0644" "$(stat -f '%Lp' "$daemon")" 644
+check "post-activation normalize keeps the gui job" "$([[ -f "$gui_job" ]] && echo loaded || echo gone)" loaded
+
+# The declarative 0444 copy is normalized, then the verified daemon replaces
+# the old agent and the secret-bearing backup is private.
+reset_case
+make_agent "$agent" secret-one
+stage_daemon 0444
+touch "$gui_job"
+bash "$SCRIPT" cutover >/dev/null
+check "cutover removes the live agent" "$([[ -e "$agent" ]] && echo yes || echo no)" no
+check "cutover stops the gui job" "$([[ -e "$gui_job" ]] && echo loaded || echo gone)" gone
+check "cutover keeps the system job" "$([[ -e "$system_job" ]] && echo loaded || echo gone)" loaded
+check "backup is mode 0600" "$(stat -f '%Lp' "$backup")" 600
+check "declarative daemon is normalized to 0644" "$(stat -f '%Lp' "$daemon")" 644
+
+# A stale rollback copy fails closed until the owner explicitly replaces it.
+reset_case
+make_agent "$agent" current-secret
+make_agent "$backup" stale-secret
+chmod 0600 "$backup"
+stage_daemon 0444
+touch "$gui_job"
+fails "cutover rejects a differing backup without consent" bash "$SCRIPT" cutover
+check "stale-backup failure keeps the agent" "$([[ -f "$agent" ]] && echo yes || echo no)" yes
+check "stale-backup failure keeps the gui job" "$([[ -f "$gui_job" ]] && echo loaded || echo gone)" loaded
+bash "$SCRIPT" cutover --replace-backup >/dev/null
+check "replacement backup contains current value" "$(grep -c current-secret "$backup")" 1
+
+# A stuck GUI bootout retains its live plist; an identical leftover backup does
+# not block a safe retry.
+reset_case
+make_agent "$agent" retry-secret
+stage_daemon 0444
+touch "$gui_job"
+export RH7_BOOTOUT_STUCK_TARGET=gui/501/com.rh7.collector-runner
+fails "cutover fails when gui bootout never completes" bash "$SCRIPT" cutover
+check "failed cutover keeps the live plist" "$([[ -f "$agent" ]] && echo yes || echo no)" yes
+unset RH7_BOOTOUT_STUCK_TARGET
+bash "$SCRIPT" cutover >/dev/null
+check "retry accepts its identical private backup" "$(stat -f '%Lp' "$backup")" 600
+
+# Manual install failures leave the working agent loaded, and retry succeeds.
+reset_case
+make_agent "$agent" install-retry
+touch "$gui_job"
+export RH7_BOOTSTRAP_FAIL_TARGET=system/com.rh7.collector-runner
+fails "install surfaces bootstrap failure" bash "$SCRIPT" install "$daemon_source"
+check "bootstrap failure keeps the gui job" "$([[ -f "$gui_job" ]] && echo loaded || echo gone)" loaded
+check "bootstrap failure keeps the live agent" "$([[ -f "$agent" ]] && echo yes || echo no)" yes
+unset RH7_BOOTSTRAP_FAIL_TARGET
+bash "$SCRIPT" install "$daemon_source" >/dev/null
+check "install retry loads the system job" "$([[ -f "$system_job" ]] && echo loaded || echo gone)" loaded
+check "install retry retires the gui job" "$([[ -f "$gui_job" ]] && echo loaded || echo gone)" gone
+
+# Slow system bootout is bounded and completes before the replacement bootstrap.
+reset_case
+make_agent "$agent" slow-install
+stage_daemon 0644
+touch "$gui_job"
+export RH7_BOOTOUT_DELAY_POLLS=3
+bash "$SCRIPT" install "$daemon_source" >/dev/null
+check "install waits through slow system bootout" "$([[ -f "$system_job" ]] && echo loaded || echo gone)" loaded
+
+# A missing GUI domain is an absolute no-change gate for install.
+reset_case
+make_agent "$agent" no-domain
+stage_daemon 0644
+touch "$gui_job"
+cp "$daemon" "$T/daemon-before"
+rm -f "$gui_domain"
+fails "install refuses without a gui domain" bash "$SCRIPT" install "$daemon_source"
+check "missing-domain install leaves daemon content" "$(cmp -s "$daemon" "$T/daemon-before" && echo same || echo changed)" same
+check "missing-domain install leaves system loaded" "$([[ -f "$system_job" ]] && echo loaded || echo gone)" loaded
+check "missing-domain install creates no backup" "$([[ -e "$backup" ]] && echo yes || echo no)" no
+
+# Rollback preflights domain, parse, and metadata before stopping the daemon.
+reset_case
+stage_daemon 0644
+printf 'broken\n' >"$backup"
+chmod 0600 "$backup"
+fails "rollback rejects a malformed backup" bash "$SCRIPT" rollback
+check "malformed-backup rollback leaves daemon loaded" "$([[ -f "$system_job" ]] && echo loaded || echo gone)" loaded
+check "malformed-backup rollback leaves daemon file" "$([[ -f "$daemon" ]] && echo yes || echo no)" yes
+
+reset_case
+make_agent "$backup" good-backup
+chmod 0600 "$backup"
+stage_daemon 0644
+rm -f "$gui_domain"
+fails "rollback refuses without a gui domain" bash "$SCRIPT" rollback
+check "missing-domain rollback leaves daemon loaded" "$([[ -f "$system_job" ]] && echo loaded || echo gone)" loaded
+check "missing-domain rollback creates no live agent" "$([[ -e "$agent" ]] && echo yes || echo no)" no
+
+# An old generation may already have restored and loaded the label. Rollback
+# must not bootstrap it again, but must restore the exact private file.
+reset_case
+make_agent "$backup" preserved-agent
+chmod 0600 "$backup"
+make_agent "$agent" generated-agent
+stage_daemon 0644
+touch "$gui_job"
 bash "$SCRIPT" rollback >/dev/null
-check "rollback removes the daemon" "$([[ -e "$T/root/Library/LaunchDaemons/com.rh7.collector-runner.plist" ]] && echo yes || echo no)" no
-check "rollback restores the original agent" "$(cat "$agent")" injected-value
-check "rollback bootstraps gui/501" "$([[ -e "$loaded" ]] && echo loaded || echo gone)" loaded
+check "already-loaded rollback removes daemon" "$([[ -e "$daemon" ]] && echo yes || echo no)" no
+check "already-loaded rollback restores preserved file" "$(cmp -s "$agent" "$backup" && echo same || echo changed)" same
+check "already-loaded rollback does not bootstrap twice" "$(grep -c '^bootstrap gui/501 ' "$RH7_LAUNCHCTL_LOG" || true)" 0
+check "restored agent is mode 0600" "$(stat -f '%Lp' "$agent")" 600
+
+# If GUI bootstrap fails, rollback leaves the system daemon in place.
+reset_case
+make_agent "$backup" bootstrap-failure
+chmod 0600 "$backup"
+stage_daemon 0644
+export RH7_BOOTSTRAP_FAIL_TARGET=gui/501/com.rh7.collector-runner
+fails "rollback surfaces gui bootstrap failure" bash "$SCRIPT" rollback
+check "gui bootstrap failure keeps daemon loaded" "$([[ -f "$system_job" ]] && echo loaded || echo gone)" loaded
+check "gui bootstrap failure keeps daemon file" "$([[ -f "$daemon" ]] && echo yes || echo no)" yes
+
+# A normal rollback loads the RunAtLoad=false agent first, tolerates a slow
+# daemon bootout, and only then removes the daemon file.
+reset_case
+make_agent "$backup" rollback-success
+chmod 0600 "$backup"
+stage_daemon 0644
+export RH7_BOOTOUT_DELAY_POLLS=3
+bash "$SCRIPT" rollback >/dev/null
+check "rollback loads the gui job" "$([[ -f "$gui_job" ]] && echo loaded || echo gone)" loaded
+check "rollback waits for system job to stop" "$([[ -f "$system_job" ]] && echo loaded || echo gone)" gone
+check "rollback removes daemon after stop" "$([[ -e "$daemon" ]] && echo yes || echo no)" no
+
+# Verify checks semantic fields and real metadata, not only launchctl state.
+reset_case
+stage_daemon 0644
+bash "$SCRIPT" verify >/dev/null
+good "verify accepts the complete daemon contract"
+chmod 0444 "$daemon"
+fails "verify rejects wrong daemon mode" bash "$SCRIPT" verify
+chmod 0644 "$daemon"
+/usr/bin/python3 - "$daemon" <<'PY'
+import plistlib
+import sys
+with open(sys.argv[1], "rb") as handle:
+    plist = plistlib.load(handle)
+plist["RunAtLoad"] = True
+with open(sys.argv[1], "wb") as handle:
+    plistlib.dump(plist, handle)
+PY
+fails "verify rejects a side-effecting RunAtLoad daemon" bash "$SCRIPT" verify
 
 echo "passed: $pass  failed: $fail"
 [[ $fail -eq 0 ]]

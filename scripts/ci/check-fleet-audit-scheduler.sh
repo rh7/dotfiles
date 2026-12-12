@@ -5,8 +5,9 @@
 #   headless/household hosts — a SYSTEM LaunchDaemon /Library/LaunchDaemons/
 #     com.rh7.collector-runner.plist running the fleet launcher's `audit` job
 #     AS the primary user (launchd UserName) daily at 08:17, not at load; the
-#     primary user's home-manager declares NO LaunchAgent and retires the
-#     agent of earlier generations before setupLaunchAgents.
+#     primary user's home-manager declares NO LaunchAgent. Household Macs
+#     retire earlier agents during activation; the Studio deliberately waits
+#     for its post-switch transactional cutover helper.
 #   every other host — unchanged: home-manager's gui LaunchAgent with the same
 #     label/program/time, and no such daemon.
 #
@@ -34,6 +35,7 @@ SUMMARY='c: let
 in {
   user = u;
   scheduler = c.services.rh7.fleetAudit.scheduler;
+  preserveForCutover = c.services.rh7.fleetAudit.preserveUserAgentForCutover;
   daemon = if daemons == [ ] then null else
     let s = d.${builtins.head daemons}.serviceConfig; in {
       inherit (s) Label ProgramArguments UserName GroupName StartCalendarInterval RunAtLoad;
@@ -41,6 +43,9 @@ in {
     };
   agents = map (n: { name = n; inherit (hm.launchd.agents.${n}.config) Label ProgramArguments StartCalendarInterval RunAtLoad; }) agents;
   retire = if act ? retireUserAuditAgent then { inherit (act.retireUserAuditAgent) before after; } else null;
+  preserve = if act ? preserveUserAuditAgent then {
+    inherit (act.preserveUserAuditAgent) before after data;
+  } else null;
   studioContract = {
     environment = if daemons == [ ] then { } else (d.${builtins.head daemons}.serviceConfig.EnvironmentVariables or { });
     workingDirectory = if daemons == [ ] then null else (d.${builtins.head daemons}.serviceConfig.WorkingDirectory or null);
@@ -50,7 +55,6 @@ in {
     cleanup = c.homebrew.onActivation.cleanup;
     casks = map (x: x.name) c.homebrew.casks;
     zsh = hm.programs.zsh.initContent or "";
-    preActivation = c.system.activationScripts.preActivation.text;
     postActivation = c.system.activationScripts.postActivation.text;
   };
 }'
@@ -72,10 +76,12 @@ for h in $hosts; do
     [[ $(q .daemon) == "$(jq -cS . <<<"$want")" ]] \
       || bad "$h: audit daemon is $(q .daemon), want $want"
     [[ $(q .agents) == "[]" ]] || bad "$h: home-manager for $user still declares LaunchAgents: $(q .agents)"
-    [[ $(q '.retire.before | index("setupLaunchAgents") != null') == true \
-      && $(q '.retire.after | index("writeBoundary") != null') == true ]] \
-      || bad "$h: retireUserAuditAgent must run after writeBoundary and before setupLaunchAgents, got $(q .retire)"
     if [[ "$h" == rouvens-mac-studio ]]; then
+      [[ $(q .preserveForCutover) == true && $(q .retire) == null \
+        && $(q '.preserve.before | index("setupLaunchAgents") != null') == true \
+        && $(q '.preserve.after | index("writeBoundary") != null') == true \
+        && $(jq -r '.preserve.data | contains("mac-studio-fleet-audit-cutover.sh") and contains("preserve")' <<<"$s") == true ]] \
+        || bad "$h: activation must preserve the agent for transactional cutover, got $(q '{preserveForCutover, retire, preserve}')"
       home="/Users/$user"
       path="/etc/profiles/per-user/$user/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
       want_env=$(jq -cn --arg home "$home" --arg user "$user" --arg path "$path" \
@@ -93,10 +99,16 @@ for h in $hosts; do
         || bad "$h: cask inventory is $(q .studioContract.casks)"
       [[ $(jq -r '.studioContract.zsh | contains("SSH_AUTH_SOCK")' <<<"$s") == false ]] \
         || bad "$h: zsh still exports SSH_AUTH_SOCK"
-      [[ $(jq -r '.studioContract.preActivation | contains("mac-studio-fleet-audit-cutover.sh") and contains("prepare")' <<<"$s") == true ]] \
-        || bad "$h: preActivation does not invoke the tested agent cutover helper"
       [[ $(jq -r '.studioContract.postActivation | contains("pmset -a powernap 0")' <<<"$s") == true ]] \
         || bad "$h: postActivation does not enforce powernap 0"
+      [[ $(jq -r '.studioContract.postActivation | contains("mac-studio-fleet-audit-cutover.sh") and contains("normalize")' <<<"$s") == true ]] \
+        || bad "$h: postActivation does not normalize and verify the installed daemon"
+    else
+      [[ $(q .preserveForCutover) == false \
+        && $(q .preserve) == null \
+        && $(q '.retire.before | index("setupLaunchAgents") != null') == true \
+        && $(q '.retire.after | index("writeBoundary") != null') == true ]] \
+        || bad "$h: retireUserAuditAgent must run after writeBoundary and before setupLaunchAgents, got $(q .retire)"
     fi
     echo "$h: system LaunchDaemon $LABEL as $user at 08:17; no home-manager LaunchAgent"
   else
@@ -107,7 +119,8 @@ for h in $hosts; do
       StartCalendarInterval: {Hour: 8, Minute: 17}, RunAtLoad: false}]')
     [[ $(q '[.agents[] | select(.name == "fleet-audit")]') == "$(jq -cS . <<<"$want")" ]] \
       || bad "$h: home-manager audit agent is $(q .agents), want $want"
-    [[ $(q .retire) == null ]] || bad "$h: not a system-daemon host but retires the audit agent"
+    [[ $(q .retire) == null && $(q .preserve) == null ]] \
+      || bad "$h: not a system-daemon host but changes the audit agent"
     echo "$h: home-manager LaunchAgent $LABEL at 08:17 (unchanged)"
   fi
 done

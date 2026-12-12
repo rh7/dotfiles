@@ -65,15 +65,27 @@ let
   label = "com.rh7.collector-runner";
 in
 {
-  options.services.rh7.fleetAudit.scheduler = lib.mkOption {
-    type = lib.types.enum [ "user-agent" "system-daemon" ];
-    default = "user-agent";
-    description = ''
-      launchd domain of the daily fleet audit: "user-agent" = home-manager's
-      gui LaunchAgent in the primary user's account (runs only while she is
-      logged in); "system-daemon" = a LaunchDaemon that runs the same audit as
-      the primary user regardless of who is logged in (household/headless Macs).
-    '';
+  options.services.rh7.fleetAudit = {
+    scheduler = lib.mkOption {
+      type = lib.types.enum [ "user-agent" "system-daemon" ];
+      default = "user-agent";
+      description = ''
+        launchd domain of the daily fleet audit: "user-agent" = home-manager's
+        gui LaunchAgent in the primary user's account (runs only while she is
+        logged in); "system-daemon" = a LaunchDaemon that runs the same audit as
+        the primary user regardless of who is logged in (household/headless Macs).
+      '';
+    };
+
+    preserveUserAgentForCutover = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Whether Home Manager first verifies the loaded system daemon and
+        preserves an earlier gui LaunchAgent for an attended post-switch
+        cutover. The default retirement path remains automatic.
+      '';
+    };
   };
 
   config = lib.mkIf (cfg.scheduler == "system-daemon") {
