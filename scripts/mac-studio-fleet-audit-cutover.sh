@@ -16,8 +16,8 @@ AGENT_BACKUP="$AGENT.pre-daemon.bak"
 DAEMON="/Library/LaunchDaemons/$LABEL.plist"
 LOG_DIR="$AUDIT_HOME/Library/Logs"
 
-# Test-only path and identity seams. Production always uses absolute system
-# binaries and the real Studio paths, including when invoked through sudo.
+# Test-only path and identity seams. Production defaults to the absolute system
+# binaries and real Studio paths; command variables remain injectable for tests.
 if [[ "${RH7_CUTOVER_TESTING:-}" == 1 ]]; then
   TEST_ROOT=${RH7_CUTOVER_TEST_ROOT:?RH7_CUTOVER_TEST_ROOT is required in tests}
   AUDIT_HOME=${RH7_CUTOVER_TEST_HOME:?RH7_CUTOVER_TEST_HOME is required in tests}
@@ -30,21 +30,21 @@ if [[ "${RH7_CUTOVER_TESTING:-}" == 1 ]]; then
   AGENT_BACKUP="$AGENT.pre-daemon.bak"
   DAEMON="$TEST_ROOT/Library/LaunchDaemons/$LABEL.plist"
   LOG_DIR="$AUDIT_HOME/Library/Logs"
-  LAUNCHCTL="$TEST_ROOT/bin/launchctl"
-  SLEEP="$TEST_ROOT/bin/sleep"
+  LAUNCHCTL=${LAUNCHCTL:-$TEST_ROOT/bin/launchctl}
+  SLEEP=${SLEEP:-$TEST_ROOT/bin/sleep}
 else
-  LAUNCHCTL=/bin/launchctl
-  SLEEP=/bin/sleep
+  LAUNCHCTL=${LAUNCHCTL:-/bin/launchctl}
+  SLEEP=${SLEEP:-/bin/sleep}
 fi
 
-INSTALL=/usr/bin/install
-CHOWN=/usr/sbin/chown
-CHMOD=/bin/chmod
-CMP=/usr/bin/cmp
-RM=/bin/rm
-PLUTIL=/usr/bin/plutil
-STAT=/usr/bin/stat
-PYTHON3=/usr/bin/python3
+INSTALL=${INSTALL:-/usr/bin/install}
+CHOWN=${CHOWN:-/usr/sbin/chown}
+CHMOD=${CHMOD:-/bin/chmod}
+CMP=${CMP:-/usr/bin/cmp}
+RM=${RM:-/bin/rm}
+MKTEMP=${MKTEMP:-/usr/bin/mktemp}
+PLUTIL=${PLUTIL:-$(command -v plutil 2>/dev/null || true)}
+PYTHON3=${PYTHON3:-/usr/bin/python3}
 
 usage() {
   echo "usage: $0 preserve | normalize | cutover [--replace-backup] | verify | install <generated-daemon.plist> [--replace-backup] | rollback" >&2
@@ -79,7 +79,6 @@ require_gui_domain() {
 
 strict_parse() {
   local plist=$1
-  "$PLUTIL" -lint "$plist" >/dev/null
   "$PYTHON3" - "$plist" <<'PY'
 import plistlib
 import sys
@@ -88,6 +87,9 @@ with open(sys.argv[1], "rb") as handle:
     value = plistlib.load(handle)
 assert isinstance(value, dict), "plist root must be a dictionary"
 PY
+  if [[ -n "$PLUTIL" && -x "$PLUTIL" ]]; then
+    "$PLUTIL" -lint "$plist" >/dev/null
+  fi
 }
 
 validate_agent_backup() {
@@ -137,7 +139,17 @@ PY
 
 require_metadata() {
   local path=$1 expected=$2 description=$3 actual
-  actual=$("$STAT" -f '%Su:%Sg:%Lp' "$path")
+  actual=$("$PYTHON3" - "$path" <<'PY'
+import grp
+import os
+import pwd
+import stat
+import sys
+
+value = os.stat(sys.argv[1])
+print(f"{pwd.getpwuid(value.st_uid).pw_name}:{grp.getgrgid(value.st_gid).gr_name}:{stat.S_IMODE(value.st_mode):o}")
+PY
+  )
   [[ $actual == "$expected" ]] || {
     echo "error: $description must be $expected (found $actual): $path" >&2
     return 1
@@ -253,6 +265,25 @@ retire_agent() {
   "$RM" -f "$AGENT"
 }
 
+restore_previous_daemon() {
+  local previous_daemon=$1 system_was_loaded=$2 target="system/$LABEL"
+
+  if "$LAUNCHCTL" print "$target" >/dev/null 2>&1; then
+    if ! "$LAUNCHCTL" bootout "$target" >/dev/null 2>&1; then
+      echo "warning: launchctl bootout returned an error while recovering $target" >&2
+    fi
+    wait_gone "$target" || return 1
+  fi
+
+  if [[ $system_was_loaded == 1 ]]; then
+    "$INSTALL" -m 0644 -o "$DAEMON_USER" -g "$DAEMON_GROUP" "$previous_daemon" "$DAEMON"
+    "$LAUNCHCTL" bootstrap system "$DAEMON"
+    verify_daemon_loaded
+  else
+    "$RM" -f "$DAEMON"
+  fi
+}
+
 cutover() {
   need_root cutover
   local replace_backup=${1:-0}
@@ -273,7 +304,7 @@ cutover() {
 
 install_daemon() {
   need_root install
-  local source=$1 replace_backup=${2:-0}
+  local source=$1 replace_backup=${2:-0} previous_daemon="" system_was_loaded=0
 
   # Keep the working GUI job loaded until the replacement daemon is installed,
   # bootstrapped, and fully verified. A failed retry accepts an identical backup.
@@ -282,16 +313,40 @@ install_daemon() {
   prepare_backup "$replace_backup"
 
   if "$LAUNCHCTL" print "system/$LABEL" >/dev/null 2>&1; then
+    verify_daemon_loaded
+    [[ -f "$DAEMON" ]] || {
+      echo "error: system/$LABEL is loaded but its plist is missing: $DAEMON" >&2
+      return 1
+    }
+    previous_daemon=$("$MKTEMP" "${TMPDIR:-/tmp}/rh7-fleet-audit-daemon.XXXXXX")
+    if ! "$INSTALL" -m 0600 "$DAEMON" "$previous_daemon"; then
+      "$RM" -f "$previous_daemon"
+      return 1
+    fi
+    system_was_loaded=1
     if ! "$LAUNCHCTL" bootout "system/$LABEL" >/dev/null 2>&1; then
       echo "warning: launchctl bootout returned an error; checking whether system/$LABEL stopped" >&2
     fi
-    wait_gone "system/$LABEL"
+    if ! wait_gone "system/$LABEL"; then
+      "$RM" -f "$previous_daemon"
+      return 1
+    fi
   fi
-  "$INSTALL" -d -m 0755 -o "$DAEMON_USER" -g "$DAEMON_GROUP" "$(dirname "$DAEMON")"
-  "$INSTALL" -m 0644 -o "$DAEMON_USER" -g "$DAEMON_GROUP" "$source" "$DAEMON"
-  "$LAUNCHCTL" bootstrap system "$DAEMON"
-  verify_daemon_loaded
-  "$INSTALL" -d -m 0755 -o "$AUDIT_USER" -g "$AUDIT_GROUP" "$LOG_DIR"
+  if ! "$INSTALL" -d -m 0755 -o "$DAEMON_USER" -g "$DAEMON_GROUP" "$(dirname "$DAEMON")" \
+    || ! "$INSTALL" -m 0644 -o "$DAEMON_USER" -g "$DAEMON_GROUP" "$source" "$DAEMON" \
+    || ! "$LAUNCHCTL" bootstrap system "$DAEMON" \
+    || ! verify_daemon_loaded \
+    || ! "$INSTALL" -d -m 0755 -o "$AUDIT_USER" -g "$AUDIT_GROUP" "$LOG_DIR"; then
+    echo "warning: replacement daemon failed; restoring the previous scheduler state" >&2
+    if ! restore_previous_daemon "$previous_daemon" "$system_was_loaded"; then
+      "$RM" -f "$previous_daemon"
+      echo "error: replacement and automatic recovery both failed" >&2
+      return 1
+    fi
+    "$RM" -f "$previous_daemon"
+    return 1
+  fi
+  "$RM" -f "$previous_daemon"
   retire_agent
   verify
 }
@@ -314,22 +369,22 @@ rollback() {
   require_metadata "$AGENT_BACKUP" "$AUDIT_USER:$AUDIT_GROUP:600" "rollback copy"
 
   local gui_target="gui/$AUDIT_UID/$LABEL"
-  local gui_loaded=0
-  if "$LAUNCHCTL" print "$gui_target" >/dev/null 2>&1; then
-    gui_loaded=1
-  fi
 
-  # Put the exact preserved file back first. If the old generation already
-  # loaded the label, do not bootstrap it a second time. Otherwise prove the
+  # Put the exact preserved file back first, then reload the label so launchd
+  # cannot retain an already-loaded old generation in memory. Prove the
   # replacement can load before withdrawing the system daemon.
   "$INSTALL" -d -m 0755 -o "$AUDIT_USER" -g "$AUDIT_GROUP" "$(dirname "$AGENT")"
   "$INSTALL" -m 0600 -o "$AUDIT_USER" -g "$AUDIT_GROUP" "$AGENT_BACKUP" "$AGENT"
   validate_agent_backup "$AGENT"
   require_metadata "$AGENT" "$AUDIT_USER:$AUDIT_GROUP:600" "restored agent"
-  if [[ $gui_loaded == 0 ]]; then
-    "$LAUNCHCTL" bootstrap "gui/$AUDIT_UID" "$AGENT"
-    "$LAUNCHCTL" print "$gui_target" >/dev/null
+  if "$LAUNCHCTL" print "$gui_target" >/dev/null 2>&1; then
+    if ! "$LAUNCHCTL" bootout "$gui_target" >/dev/null 2>&1; then
+      echo "warning: launchctl bootout returned an error while reloading $gui_target" >&2
+    fi
+    wait_gone "$gui_target"
   fi
+  "$LAUNCHCTL" bootstrap "gui/$AUDIT_UID" "$AGENT"
+  "$LAUNCHCTL" print "$gui_target" >/dev/null
 
   if "$LAUNCHCTL" print "system/$LABEL" >/dev/null 2>&1; then
     if ! "$LAUNCHCTL" bootout "system/$LABEL" >/dev/null 2>&1; then
