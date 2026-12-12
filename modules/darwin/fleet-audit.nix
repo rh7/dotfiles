@@ -10,7 +10,8 @@
 #     has a GUI login session. Right for a Mac whose primary user IS the one
 #     at the keyboard every day (workstations, personal Macs).
 #
-#   services.rh7.fleetAudit.scheduler = "system-daemon"  (modules/roles/household-mac.nix)
+#   services.rh7.fleetAudit.scheduler = "system-daemon"  (household Macs and
+#                                                          the headless Studio)
 #     a LaunchDaemon in the SYSTEM domain, /Library/LaunchDaemons/
 #     com.rh7.collector-runner.plist, that runs the audit AS the primary user
 #     whether or not anybody is logged in. home-manager then installs NO agent
@@ -64,15 +65,27 @@ let
   label = "com.rh7.collector-runner";
 in
 {
-  options.services.rh7.fleetAudit.scheduler = lib.mkOption {
-    type = lib.types.enum [ "user-agent" "system-daemon" ];
-    default = "user-agent";
-    description = ''
-      launchd domain of the daily fleet audit: "user-agent" = home-manager's
-      gui LaunchAgent in the primary user's account (runs only while she is
-      logged in); "system-daemon" = a LaunchDaemon that runs the same audit as
-      the primary user regardless of who is logged in (household Macs).
-    '';
+  options.services.rh7.fleetAudit = {
+    scheduler = lib.mkOption {
+      type = lib.types.enum [ "user-agent" "system-daemon" ];
+      default = "user-agent";
+      description = ''
+        launchd domain of the daily fleet audit: "user-agent" = home-manager's
+        gui LaunchAgent in the primary user's account (runs only while she is
+        logged in); "system-daemon" = a LaunchDaemon that runs the same audit as
+        the primary user regardless of who is logged in (household/headless Macs).
+      '';
+    };
+
+    preserveUserAgentForCutover = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Whether Home Manager first verifies the loaded system daemon and
+        preserves an earlier gui LaunchAgent for an attended post-switch
+        cutover. The default retirement path remains automatic.
+      '';
+    };
   };
 
   config = lib.mkIf (cfg.scheduler == "system-daemon") {
@@ -83,7 +96,7 @@ in
       ProgramArguments = [ "/usr/local/libexec/rh7-fleet-launcher" "audit" ];
       UserName = config.system.primaryUser;
       GroupName = "staff";
-      StartCalendarInterval = [ { Hour = time.hour; Minute = time.minute; } ];
+      StartCalendarInterval = [{ Hour = time.hour; Minute = time.minute; }];
       RunAtLoad = false; # no audit on every boot/rebuild — once a day
       # Same files as the agent's. launchd opens them for the job; the old
       # agent left them owned by this same user, and /tmp is cleared at boot.
