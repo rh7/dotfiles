@@ -64,10 +64,12 @@ jobs:
           bash scripts/ci/check-remote-maintenance.sh
 
       - name: Fleet audit scheduler (eval-level)
-        # Household hosts audit through a system LaunchDaemon running as the
-        # primary user (no home-manager LaunchAgent); every other host keeps
-        # home-manager's gui LaunchAgent, unchanged.
-        run: bash scripts/ci/check-fleet-audit-scheduler.sh
+        # Household hosts and the headless Studio audit through a system
+        # LaunchDaemon running as the primary user (no home-manager
+        # LaunchAgent); every other host keeps the gui agent, unchanged.
+        run: |
+          bash scripts/ci/check-fleet-audit-scheduler.sh
+          bash scripts/tests/mac-studio-fleet-audit-cutover.test.sh
 
       - name: Daily-user-owned casks (eval-level)
         # dotfiles.homebrew.dailyUserOwnedCasks: only kassie-mbp-m1 (claude →
