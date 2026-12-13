@@ -10,9 +10,12 @@
 #     fetch-deps) modules/darwin/ollama-proxy/deps.json
 { lib, buildDotnetModule, dotnetCorePackages, fetchFromGitHub }:
 
+let
+  version = "0.1.0";
+in
 buildDotnetModule {
   pname = "ollama-proxy";
-  version = "0.1.0";
+  inherit version;
 
   src = fetchFromGitHub {
     owner = "LumaCoreTech";
@@ -33,7 +36,7 @@ buildDotnetModule {
   # has no advisory feed anyway.
   dotnetRestoreFlags = [ "-p:NuGetAudit=false" ];
   # MinVer reads the version from git tags; the source tarball has no .git.
-  dotnetFlags = [ "-p:MinVerVersionOverride=0.1.0" ];
+  dotnetFlags = [ "-p:MinVerVersionOverride=${version}" ];
   executables = [ "OllamaProxy" ];
 
   meta = {

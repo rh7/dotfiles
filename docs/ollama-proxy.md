@@ -23,16 +23,17 @@ Enabled on `rouven-m5-pro` only, as a one-week trial
 - Does not work: the `ollama` command-line tool. It first sends `HEAD /`, which
   the proxy answers with 404, and `ollama show` sends the model as `name`,
   which the proxy rejects.
-- If LiteLLM is down, a request fails with HTTP 500 after 7–9 seconds of
-  retries.
+- If LiteLLM is down, a request fails with HTTP 500 (after 7–9 seconds of
+  retries in the test).
 - Network: the proxy connects only to the LiteLLM URL. Port 11435 is bound on
   loopback for `/health` and `/ready`; the proxy's admin page there is off
   because it has no login. Nothing is sent anywhere else (no telemetry).
 - No login on 11434, like Ollama: any program on the Mac can use it. Web pages
   cannot: requests whose `Host` is not `localhost` or `127.0.0.1` get HTTP 400
   (this stops DNS rebinding), and the proxy sends no CORS headers.
-- Cost: every request is a paid LiteLLM call on the host's own virtual key,
-  whose monthly budget LiteLLM enforces.
+- Cost: every chat, generate and embed request is a paid LiteLLM call on the
+  host's own virtual key, whose monthly budget LiteLLM enforces. List and show
+  are answered by the proxy itself.
 
 Check it on the Mac:
 
@@ -56,8 +57,14 @@ The key must allow every served model, plus `/v1/models`: the proxy reads the
 model list once at startup. With the key missing or empty, the agent logs that
 and exits, and launchd tries again every 10 seconds.
 
-The agent is installed for every user of the Mac but runs only for the
-primary user (`system.primaryUser`), the one who can read the key.
+The proxy reads the key when it starts. After changing the key, restart it
+and check one request before revoking the old key:
+
+```bash
+launchctl kickstart -k "gui/$(id -u)/org.rh7.ollama-proxy"
+curl -s http://127.0.0.1:11434/api/chat -H 'content-type: application/json' \
+  -d '{"model":"claude-haiku-5-5","messages":[{"role":"user","content":"hi"}],"stream":false}'
+```
 
 A host that enables the proxy does not build until its key is in
 `secrets/secrets.yaml` (sops-nix: `secret ollama_proxy_litellm_key_<hostname>
@@ -65,8 +72,8 @@ A host that enables the proxy does not build until its key is in
 
 ## Real Ollama on the same Mac
 
-Both want port 11434. Activation refuses while another program listens there
-and names it:
+Both want port 11434. Activation refuses while another program listens there,
+or on 11435 (the proxy's health port), and names it:
 
 ```
 error: ollama-proxy: port 11434 is already in use by pid 777 (/opt/homebrew/Cellar/ollama/…/bin/ollama).
@@ -80,10 +87,21 @@ seconds.
 
 ## Turn it off
 
-Delete `services.rh7.ollamaProxy.enable = true;` from the host's file
-(`configurations/macos/rouven-m5-pro.nix`) and rebuild. nix-darwin unloads the
-agent. Afterwards, delete the host's key from `secrets/secrets.yaml` and revoke
-it in LiteLLM.
+In one change, delete `services.rh7.ollamaProxy.enable = true;` from the
+host's file (`configurations/macos/rouven-m5-pro.nix`) and the host from
+`ENABLED_HOSTS` in `scripts/ci/check-ollama-proxy.sh`; then rebuild.
+nix-darwin unloads the agent. Check that it is gone:
+
+```bash
+launchctl print "gui/$(id -u)/org.rh7.ollama-proxy"   # should fail: not found
+ls ~/Library/LaunchAgents/org.rh7.ollama-proxy.plist  # should not exist
+```
+
+If either is still there (nix-darwin skips the cleanup when the host has no
+user agent left), remove it by hand:
+`launchctl bootout "gui/$(id -u)/org.rh7.ollama-proxy"; rm ~/Library/LaunchAgents/org.rh7.ollama-proxy.plist`.
+Afterwards, delete the host's key from `secrets/secrets.yaml` and revoke it in
+LiteLLM.
 
 ## Add a machine
 

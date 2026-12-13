@@ -4,8 +4,8 @@
 #   - exactly the hosts in ENABLED_HOSTS enable it (rouven-m5-pro: one-week
 #     trial, rh7/dotfiles#169); every other darwinConfiguration has no
 #     org.rh7.ollama-proxy agent;
-#   - on each enabled host: the user agent runs one launcher, restarted on
-#     failure, the activation checks run ./port-check.sh 11434, and the sops
+#   - on each enabled host: the user agent runs one launcher with KeepAlive,
+#     the activation checks run ./port-check.sh 11434 11435, and the sops
 #     secret ollama_proxy_litellm_key_<host> is owned by the primary user;
 #   - the generated config listens on loopback 11434 only, accepts only local
 #     Host headers, points at the LiteLLM URL, holds no API key, and keeps the
@@ -54,14 +54,14 @@ for h in $ENABLED_HOSTS; do
       label = a.Label;
       args = builtins.length a.ProgramArguments;
       keepAlive = a.KeepAlive;
-      portCheck = builtins.match \".*/bash [^ ]+-port-check[.]sh 11434\\n.*\"
+      portCheck = builtins.match \".*/bash [^ ]+-port-check[.]sh 11434 11435\\n.*\"
         (builtins.unsafeDiscardStringContext c.system.checks.text) != null;
       secretOwner = if s == null then null else s.owner;
       primaryUser = c.system.primaryUser;
     }")
-  jq -e '.label == "org.rh7.ollama-proxy" and .args == 1 and .keepAlive.SuccessfulExit == false' <<<"$d" >/dev/null \
+  jq -e '.label == "org.rh7.ollama-proxy" and .args == 1 and .keepAlive == true' <<<"$d" >/dev/null \
     || bad "$h: launchd agent not as expected: $d"
-  jq -e '.portCheck' <<<"$d" >/dev/null || bad "$h: system.checks does not run port-check.sh 11434"
+  jq -e '.portCheck' <<<"$d" >/dev/null || bad "$h: system.checks does not run port-check.sh 11434 11435"
   jq -e '.secretOwner != null and .secretOwner == .primaryUser' <<<"$d" >/dev/null \
     || bad "$h: sops secret ollama_proxy_litellm_key_$h missing or not owned by the primary user: $d"
 
@@ -71,16 +71,18 @@ for h in $ENABLED_HOSTS; do
     (builtins.getContext (builtins.head c.launchd.user.agents.ollama-proxy.serviceConfig.ProgramArguments)))')
   drvs=$(nix derivation show -r "$launcher_drv^*")
   app=$(setting appsettings.json); hs=$(setting hostsettings.json)
+  # Failure messages print the settings with any ApiKey value removed.
+  redact='del(.. | objects | .ApiKey?) | tostring'
   jq -e '.AllowedHosts == "localhost;127.0.0.1"
     and .OllamaProxy.ListenUrl == "http://127.0.0.1:11434"
     and .OllamaProxy.Backends.litellm.BaseUrl == "https://llm.rh7lab.com/v1"
     and .OllamaProxy.Backends.litellm.Mode == "Explicit"
     and (.OllamaProxy.Backends.litellm | has("ApiKey") | not)
     and (.OllamaProxy.Backends.litellm.Models | length) > 0' <<<"$app" >/dev/null \
-    || bad "$h: appsettings.json not as expected: $app"
+    || bad "$h: appsettings.json not as expected (an ApiKey field fails this too): $(jq -r "$redact" <<<"$app")"
   jq -e '.Admin.Enabled == false and .Admin.Url == "http://127.0.0.1:11435"
     and .Admin.ApiKeyPersistencePolicy == "EnvironmentOnly" and .Host.Mode == "Foreground"' <<<"$hs" >/dev/null \
-    || bad "$h: hostsettings.json not as expected: $hs"
+    || bad "$h: hostsettings.json not as expected: $(jq -r "$redact" <<<"$hs")"
 done
 
 [[ $fail -eq 0 ]] || exit 1

@@ -22,10 +22,8 @@
 #   the primary user, and reaches the process as an environment variable,
 #   never a file in the store. Missing or empty key: the agent exits with a
 #   message in ~/Library/Logs/org.rh7.ollama-proxy.log and launchd retries.
-#   nix-darwin user agents load for every user who logs in; for anyone but the
-#   primary user the launcher exits 0 and launchd leaves it stopped.
 # - Port 11434 is Ollama's own default. Activation refuses (./port-check.sh)
-#   while another program, i.e. real Ollama, listens there.
+#   while another program, i.e. real Ollama, listens there or on 11435.
 { config, lib, pkgs, ... }:
 
 let
@@ -34,7 +32,6 @@ let
   port = 11434;
   user = config.system.primaryUser;
   secretName = "ollama_proxy_litellm_key_${config.networking.hostName}";
-  logFile = "/Users/${user}/Library/Logs/org.rh7.ollama-proxy.log";
   json = pkgs.formats.json { };
 
   logging.LogLevel = {
@@ -84,10 +81,7 @@ let
 
   launcher = pkgs.writeShellScript "ollama-proxy-launcher" ''
     set -eu
-    [ "$(/usr/bin/id -un)" = ${lib.escapeShellArg user} ] || exit 0
-    # Here, not StandardOutPath: launchd opens that before the user check.
-    exec >>${lib.escapeShellArg logFile} 2>&1
-    key_file=${config.sops.secrets.${secretName}.path}
+    key_file=${lib.escapeShellArg config.sops.secrets.${secretName}.path}
     if [ ! -r "$key_file" ] || [ ! -s "$key_file" ]; then
       echo "ollama-proxy: LiteLLM key $key_file missing, empty or unreadable (sops secret ${secretName}); see docs/ollama-proxy.md" >&2
       exit 1
@@ -114,7 +108,7 @@ in
     backendUrl = lib.mkOption {
       type = lib.types.str;
       default = "https://llm.rh7lab.com/v1";
-      description = "OpenAI-compatible base URL of the LiteLLM proxy.";
+      description = "OpenAI-compatible base URL of the LiteLLM proxy (https: the key is sent with every request).";
     };
 
     models = lib.mkOption {
@@ -131,17 +125,24 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [{
+      assertion = lib.hasPrefix "https://" cfg.backendUrl;
+      message = "services.rh7.ollamaProxy.backendUrl must be https://: the LiteLLM key is sent with every request.";
+    }];
+
     sops.secrets.${secretName}.owner = user;
 
     system.checks.text = lib.mkAfter ''
-      ${pkgs.bash}/bin/bash ${./port-check.sh} ${toString port}
+      ${pkgs.bash}/bin/bash ${./port-check.sh} ${toString port} ${toString (port + 1)}
     '';
 
     launchd.user.agents.ollama-proxy.serviceConfig = {
       Label = "org.rh7.ollama-proxy";
       ProgramArguments = [ "${launcher}" ];
       RunAtLoad = true;
-      KeepAlive.SuccessfulExit = false;
+      KeepAlive = true;
+      StandardOutPath = "/Users/${user}/Library/Logs/org.rh7.ollama-proxy.log";
+      StandardErrorPath = "/Users/${user}/Library/Logs/org.rh7.ollama-proxy.log";
     };
   };
 }
