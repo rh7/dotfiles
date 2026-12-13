@@ -14,13 +14,22 @@ port=$1
 lsof=${OLLAMA_PROXY_LSOF:-/usr/sbin/lsof}
 ps=${OLLAMA_PROXY_PS:-/bin/ps}
 
-# lsof exits 1 when nothing listens.
-pids=$("$lsof" -nP -t -iTCP:"$port" -sTCP:LISTEN || true)
+# lsof exits 1, printing nothing, when nothing listens. Any other failure is
+# not read as "free".
+rc=0
+pids=$("$lsof" -nP -t -iTCP:"$port" -sTCP:LISTEN) || rc=$?
+if [ "$rc" -ne 0 ] && { [ "$rc" -ne 1 ] || [ -n "$pids" ]; }; then
+  echo "error: ollama-proxy: cannot tell whether port $port is free: $lsof exited $rc." >&2
+  exit 1
+fi
 fail=0
 for pid in $pids; do
+  # macOS `comm` is argv[0]: the apphost path from the package's wrapper, or
+  # the wrapper's own path should it ever keep argv[0].
   exe=$("$ps" -o comm= -p "$pid" || true)
   case $exe in
     /nix/store/*-ollama-proxy-*/lib/ollama-proxy/OllamaProxy) continue ;;
+    /nix/store/*-ollama-proxy-*/bin/OllamaProxy) continue ;;
   esac
   echo "error: ollama-proxy: port $port is already in use by pid $pid (${exe:-unknown process})." >&2
   fail=1

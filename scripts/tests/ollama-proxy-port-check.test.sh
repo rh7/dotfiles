@@ -14,10 +14,12 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/opcheck.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 
 # Stub lsof: prints the pids in $T/pids (one per line), exits 1 when none, like
-# lsof -t. Stub ps: `ps -o comm= -p <pid>` prints $T/exe.<pid>.
+# lsof -t; exits with the code in $T/lsof.rc when that file exists. Stub ps:
+# `ps -o comm= -p <pid>` prints $T/exe.<pid>.
 cat >"$T/lsof" <<STUB
 #!/bin/sh
 printf '%s\n' "\$*" >"$T/lsof.argv"
+[ -f "$T/lsof.rc" ] && exit "\$(cat "$T/lsof.rc")"
 [ -s "$T/pids" ] || exit 1
 cat "$T/pids"
 STUB
@@ -36,16 +38,29 @@ run() { bash "$SCRIPT" 11434 2>"$T/err"; echo $?; }
 
 ours=/nix/store/q9bd97x8w41y4s8iib44vivl6fydjj9z-ollama-proxy-0.1.0/lib/ollama-proxy/OllamaProxy
 older=/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-ollama-proxy-0.0.9/lib/ollama-proxy/OllamaProxy
+wrapper=/nix/store/q9bd97x8w41y4s8iib44vivl6fydjj9z-ollama-proxy-0.1.0/bin/OllamaProxy
+launcher=/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-ollama-proxy-launcher
 
 echo "port free"
 listeners
 check "exit 0" "$(run)" 0
 check "asks for TCP listeners on the port only" "$(cat "$T/lsof.argv")" "-nP -t -iTCP:11434 -sTCP:LISTEN"
 
-echo "held by our proxy, also a different version"
-listeners 501 "$ours" 502 "$older"
+echo "held by our proxy, also a different version and one shown as the wrapper path"
+listeners 501 "$ours" 502 "$older" 503 "$wrapper"
 check "exit 0" "$(run)" 0
 check "silent" "$(cat "$T/err")" ""
+
+echo "a store path that only looks like ours"
+listeners 504 "$launcher"
+check "exit 1" "$(run)" 1
+
+echo "lsof itself fails"
+listeners
+echo 2 >"$T/lsof.rc"
+check "exit 1, not read as free" "$(run)" 1
+grep -q "cannot tell whether port 11434 is free: $T/lsof exited 2" "$T/err"; check "says lsof failed" $? 0
+rm -f "$T/lsof.rc"
 
 echo "held by brew ollama"
 listeners 777 /opt/homebrew/Cellar/ollama/0.40.22/bin/ollama

@@ -3,9 +3,11 @@
 # v0.1.0. Not `main`: main (68043d35) crashes at startup because no
 # IServiceEnvironment is registered (rh7/dotfiles#169).
 #
-# deps.json is the NuGet lock. Regenerate it after changing `src`:
+# deps.json is the NuGet lock. Regenerate it after changing `src`, from the
+# repo root, with the flake's own nixpkgs:
 #   $(nix build --no-link --print-out-paths --impure --expr \
-#     '(import <nixpkgs> {}).callPackage ./package.nix {}' .fetch-deps) deps.json
+#     '(builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem}.callPackage ./modules/darwin/ollama-proxy/package.nix {}' \
+#     fetch-deps) modules/darwin/ollama-proxy/deps.json
 { lib, buildDotnetModule, dotnetCorePackages, fetchFromGitHub }:
 
 buildDotnetModule {

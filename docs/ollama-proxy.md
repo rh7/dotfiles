@@ -28,6 +28,9 @@ Enabled on `rouven-m5-pro` only, as a one-week trial
 - Network: the proxy connects only to the LiteLLM URL. Port 11435 is bound on
   loopback for `/health` and `/ready`; the proxy's admin page there is off
   because it has no login. Nothing is sent anywhere else (no telemetry).
+- No login on 11434, like Ollama: any program on the Mac can use it. Web pages
+  cannot: requests whose `Host` is not `localhost` or `127.0.0.1` get HTTP 400
+  (this stops DNS rebinding), and the proxy sends no CORS headers.
 - Cost: every request is a paid LiteLLM call on the host's own virtual key,
   whose monthly budget LiteLLM enforces.
 
@@ -50,7 +53,11 @@ Like every secret in that file, all fleet recipients in `.sops.yaml` can
 decrypt it.
 
 The key must allow every served model, plus `/v1/models`: the proxy reads the
-model list once at startup.
+model list once at startup. With the key missing or empty, the agent logs that
+and exits, and launchd tries again every 10 seconds.
+
+The agent is installed for every user of the Mac but runs only for the
+primary user (`system.primaryUser`), the one who can read the key.
 
 A host that enables the proxy does not build until its key is in
 `secrets/secrets.yaml` (sops-nix: `secret ollama_proxy_litellm_key_<hostname>
@@ -86,11 +93,15 @@ it in LiteLLM.
 2. The host needs sops (mkMac `needsSecrets`, the default) and its own host
    file (mkMac `hostFile`, `configurations/macos/<hostname>.nix`). In that
    file: `services.rh7.ollamaProxy.enable = true;`.
-3. Stop real Ollama on that Mac, then rebuild.
+3. Add the host to `ENABLED_HOSTS` in `scripts/ci/check-ollama-proxy.sh`; the
+   flake check fails for any other host that enables the proxy.
+4. Stop real Ollama on that Mac, then rebuild.
 
 ## Upgrading OllamaProxy
 
 `modules/darwin/ollama-proxy/package.nix` pins the release tag. To move it:
 change `rev`, `version` and `hash`, regenerate `deps.json` with the command in
-that file's header, and repeat the client checks from rh7/dotfiles#169. Do not
-pin upstream `main` at 68043d35: it crashes at startup.
+that file's header (run it on a Mac, from the repo root), bring the NuGet lines
+in `scripts/ci/darwin-cache-allowlist.txt` in step with `deps.json`, and
+repeat the client checks from rh7/dotfiles#169. Do not pin upstream `main` at
+68043d35: it crashes at startup.

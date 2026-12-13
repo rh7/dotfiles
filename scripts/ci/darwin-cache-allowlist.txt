@@ -42,12 +42,40 @@ ca-certificates.crt
 # About a minute.
 ollama-proxy-*
 # Its inputs Hydra does not hold for aarch64-darwin: each NuGet package the
-# build restores (deps.json, plus the SDK's own osx-arm64 runtime, apphost,
-# ILLink and ILCompiler packs) is a fixed-output download unzipped into a
-# directory, and dotnet-hook copies one setup-hook file. No compiler runs.
-Microsoft.*
-runtime.osx-arm64.Microsoft.*
-Polly.*
+# build restores is a fixed-output download unzipped into a directory, and
+# dotnet-hook copies one setup-hook file. No compiler runs. One line per
+# pname, any version; keep in step with deps.json.
+# deps.json:
+Microsoft.Build.Tasks.Git-*
+Microsoft.Extensions.AmbientMetadata.Application-*
+Microsoft.Extensions.Compliance.Abstractions-*
+Microsoft.Extensions.DependencyInjection.AutoActivation-*
+Microsoft.Extensions.Diagnostics.ExceptionSummarization-*
+Microsoft.Extensions.Hosting.WindowsServices-*
+Microsoft.Extensions.Http.Diagnostics-*
+Microsoft.Extensions.Http.Resilience-*
+Microsoft.Extensions.Resilience-*
+Microsoft.Extensions.Telemetry-*
+Microsoft.Extensions.Telemetry.Abstractions-*
+Microsoft.SourceLink.Common-*
+Microsoft.SourceLink.GitHub-*
 MinVer-*
-System.*
+Polly.Core-*
+Polly.Extensions-*
+Polly.RateLimiting-*
+System.IO.Hashing-*
+System.ServiceProcess.ServiceController-*
+# the SDK's own packs (runtime, apphost, ILLink, ILCompiler):
+Microsoft.AspNetCore.App.Ref-*
+Microsoft.AspNetCore.App.Runtime.osx-arm64-*
+Microsoft.NETCore.App.Ref-*
+Microsoft.NETCore.App.Runtime.osx-arm64-*
+Microsoft.NETCore.App.Runtime.NativeAOT.osx-arm64-*
+Microsoft.NETCore.App.Host.osx-arm64-*
+Microsoft.NETCore.App.Crossgen2.osx-arm64-*
+Microsoft.NETCore.DotNetAppHost-*
+Microsoft.NET.ILLink.Tasks-*
+Microsoft.DotNet.ILCompiler-*
+runtime.osx-arm64.Microsoft.DotNet.ILCompiler-*
+runtime.osx-arm64.Microsoft.NETCore.DotNetAppHost-*
 dotnet-hook

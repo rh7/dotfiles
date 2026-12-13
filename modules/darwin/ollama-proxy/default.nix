@@ -14,12 +14,16 @@
 #   chassis). Mode Explicit: the model list below is served as-is; startup
 #   only reads GET /v1/models (free) and sends no paid probe request. The
 #   admin UI is off: it has no authentication and rewrites appsettings.json;
-#   its port 11435 keeps only /health and /ready, on loopback.
+#   its port 11435 keeps only /health and /ready, on loopback. AllowedHosts
+#   refuses any other Host header (HTTP 400), so a web page cannot reach the
+#   proxy through DNS rebinding.
 # - Key: the LiteLLM virtual key comes from sops secret
 #   ollama_proxy_litellm_key_<hostname> (secrets/secrets.yaml), readable only by
 #   the primary user, and reaches the process as an environment variable,
-#   never a file in the store. Missing key: the agent exits with a message in
-#   ~/Library/Logs/org.rh7.ollama-proxy.log and launchd retries.
+#   never a file in the store. Missing or empty key: the agent exits with a
+#   message in ~/Library/Logs/org.rh7.ollama-proxy.log and launchd retries.
+#   nix-darwin user agents load for every user who logs in; for anyone but the
+#   primary user the launcher exits 0 and launchd leaves it stopped.
 # - Port 11434 is Ollama's own default. Activation refuses (./port-check.sh)
 #   while another program, i.e. real Ollama, listens there.
 { config, lib, pkgs, ... }:
@@ -30,6 +34,7 @@ let
   port = 11434;
   user = config.system.primaryUser;
   secretName = "ollama_proxy_litellm_key_${config.networking.hostName}";
+  logFile = "/Users/${user}/Library/Logs/org.rh7.ollama-proxy.log";
   json = pkgs.formats.json { };
 
   logging.LogLevel = {
@@ -39,6 +44,8 @@ let
 
   appsettings = json.generate "appsettings.json" {
     Logging = logging;
+    # ASP.NET Core host filtering; the default "*" accepts any Host header.
+    AllowedHosts = "localhost;127.0.0.1";
     OllamaProxy = {
       ListenUrl = "http://127.0.0.1:${toString port}";
       Backends.litellm = {
@@ -77,9 +84,12 @@ let
 
   launcher = pkgs.writeShellScript "ollama-proxy-launcher" ''
     set -eu
+    [ "$(/usr/bin/id -un)" = ${lib.escapeShellArg user} ] || exit 0
+    # Here, not StandardOutPath: launchd opens that before the user check.
+    exec >>${lib.escapeShellArg logFile} 2>&1
     key_file=${config.sops.secrets.${secretName}.path}
-    if [ ! -r "$key_file" ]; then
-      echo "ollama-proxy: LiteLLM key $key_file missing or unreadable (sops secret ${secretName}); see docs/ollama-proxy.md" >&2
+    if [ ! -r "$key_file" ] || [ ! -s "$key_file" ]; then
+      echo "ollama-proxy: LiteLLM key $key_file missing, empty or unreadable (sops secret ${secretName}); see docs/ollama-proxy.md" >&2
       exit 1
     fi
     OllamaProxy__Backends__litellm__ApiKey=$(cat "$key_file")
@@ -131,9 +141,7 @@ in
       Label = "org.rh7.ollama-proxy";
       ProgramArguments = [ "${launcher}" ];
       RunAtLoad = true;
-      KeepAlive = true;
-      StandardOutPath = "/Users/${user}/Library/Logs/org.rh7.ollama-proxy.log";
-      StandardErrorPath = "/Users/${user}/Library/Logs/org.rh7.ollama-proxy.log";
+      KeepAlive.SuccessfulExit = false;
     };
   };
 }
