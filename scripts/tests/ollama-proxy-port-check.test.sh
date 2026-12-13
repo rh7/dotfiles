@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Coverage for modules/darwin/ollama-proxy/port-check.sh, the activation check
+# that refuses to switch while real Ollama holds 127.0.0.1:11434. Stub lsof/ps
+# stand in for macOS's: a refusal must name the foreign process, and our own
+# proxy (any Nix-built version: an upgrade) must pass.
+#
+# Run: bash scripts/tests/ollama-proxy-port-check.test.sh
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT="$HERE/../../modules/darwin/ollama-proxy/port-check.sh"
+
+T="$(mktemp -d "${TMPDIR:-/tmp}/opcheck.XXXXXX")"
+trap 'rm -rf "$T"' EXIT
+
+# Stub lsof: prints the pids in $T/pids (one per line), exits 1 when none, like
+# lsof -t. Stub ps: `ps -o comm= -p <pid>` prints $T/exe.<pid>.
+cat >"$T/lsof" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >"$T/lsof.argv"
+[ -s "$T/pids" ] || exit 1
+cat "$T/pids"
+STUB
+cat >"$T/ps" <<STUB
+#!/bin/sh
+eval "pid=\\\${\$#}"
+cat "$T/exe.\$pid" 2>/dev/null
+STUB
+chmod +x "$T/lsof" "$T/ps"
+export OLLAMA_PROXY_LSOF="$T/lsof" OLLAMA_PROXY_PS="$T/ps"
+
+pass=0; fail=0
+check() { if [ "$2" = "$3" ]; then pass=$((pass + 1)); echo "  ok   $1"; else fail=$((fail + 1)); echo "  FAIL $1: got [$2] want [$3]"; fi; }
+listeners() { : >"$T/pids"; rm -f "$T"/exe.*; while [ $# -gt 0 ]; do echo "$1" >>"$T/pids"; echo "$2" >"$T/exe.$1"; shift 2; done; }
+run() { bash "$SCRIPT" 11434 2>"$T/err"; echo $?; }
+
+ours=/nix/store/q9bd97x8w41y4s8iib44vivl6fydjj9z-ollama-proxy-0.1.0/lib/ollama-proxy/OllamaProxy
+older=/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-ollama-proxy-0.0.9/lib/ollama-proxy/OllamaProxy
+
+echo "port free"
+listeners
+check "exit 0" "$(run)" 0
+check "asks for TCP listeners on the port only" "$(cat "$T/lsof.argv")" "-nP -t -iTCP:11434 -sTCP:LISTEN"
+
+echo "held by our proxy, also a different version"
+listeners 501 "$ours" 502 "$older"
+check "exit 0" "$(run)" 0
+check "silent" "$(cat "$T/err")" ""
+
+echo "held by brew ollama"
+listeners 777 /opt/homebrew/Cellar/ollama/0.40.22/bin/ollama
+check "exit 1" "$(run)" 1
+grep -q 'pid 777 (/opt/homebrew/Cellar/ollama/0.40.22/bin/ollama)' "$T/err"; check "names pid and program" $? 0
+grep -q 'brew services stop ollama' "$T/err"; check "says how to stop it" $? 0
+
+echo "OllamaProxy outside the Nix store, and a process gone before ps"
+listeners 801 /usr/local/bin/OllamaProxy 802 ""
+check "exit 1" "$(run)" 1
+grep -q 'pid 801 (/usr/local/bin/OllamaProxy)' "$T/err"; check "foreign OllamaProxy named" $? 0
+grep -q 'pid 802 (unknown process)' "$T/err"; check "vanished pid named" $? 0
+
+echo "ours plus Ollama.app on the same port"
+listeners 501 "$ours" 900 /Applications/Ollama.app/Contents/Resources/ollama
+check "exit 1" "$(run)" 1
+check "only the foreign one named" "$(grep -c 'already in use' "$T/err")" 1
+
+echo "passed $pass, failed $fail"
+[ "$fail" -eq 0 ]

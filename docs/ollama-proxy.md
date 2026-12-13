@@ -1,0 +1,96 @@
+# OllamaProxy: an Ollama API backed by LiteLLM
+
+`services.rh7.ollamaProxy` (`modules/darwin/ollama-proxy/`) runs
+[OllamaProxy](https://github.com/LumaCoreTech/OllamaProxy) v0.1.0 on a Mac as
+the user LaunchAgent `org.rh7.ollama-proxy`. It serves the Ollama HTTP API on
+`http://127.0.0.1:11434`, Ollama's own default address, and forwards every
+request to the owner's LiteLLM (`https://llm.rh7lab.com/v1`). A tool that
+speaks Ollama can then use the LiteLLM models with no local model and no
+change to its settings.
+
+Enabled on `rouven-m5-pro` only, as a one-week trial
+(rh7/dotfiles#169; test results in
+[the issue comment](https://github.com/rh7/dotfiles/issues/169#issuecomment-7670178088)).
+
+## What works
+
+- Served models: `claude-sonnet-5-5`, `claude-haiku-5-5` (chat, tools,
+  images) and `text-embedding-3-large` (embeddings). The list is
+  `services.rh7.ollamaProxy.models`; names are LiteLLM model names.
+- Works (tested): the Python `ollama` client and plain HTTP: chat, generate,
+  tool calls (streaming and not), embed, list, show. Requests need
+  `content-type: application/json`.
+- Does not work: the `ollama` command-line tool. It first sends `HEAD /`, which
+  the proxy answers with 404, and `ollama show` sends the model as `name`,
+  which the proxy rejects.
+- If LiteLLM is down, a request fails with HTTP 500 after 7–9 seconds of
+  retries.
+- Network: the proxy connects only to the LiteLLM URL. Port 11435 is bound on
+  loopback for `/health` and `/ready`; the proxy's admin page there is off
+  because it has no login. Nothing is sent anywhere else (no telemetry).
+- Cost: every request is a paid LiteLLM call on the host's own virtual key,
+  whose monthly budget LiteLLM enforces.
+
+Check it on the Mac:
+
+```bash
+curl -s http://127.0.0.1:11434/api/tags          # the served models
+curl -s http://127.0.0.1:11435/health            # {"status":"ok"}
+launchctl print "gui/$(id -u)/org.rh7.ollama-proxy" | head
+tail ~/Library/Logs/org.rh7.ollama-proxy.log
+```
+
+## The key
+
+The LiteLLM virtual key is the sops secret
+`ollama_proxy_litellm_key_<hostname>` in `secrets/secrets.yaml`, installed at
+`/run/secrets/…` readable only by the Mac's primary user. The agent passes it
+to the proxy as an environment variable; it is never written to the Nix store.
+Like every secret in that file, all fleet recipients in `.sops.yaml` can
+decrypt it.
+
+The key must allow every served model, plus `/v1/models`: the proxy reads the
+model list once at startup.
+
+A host that enables the proxy does not build until its key is in
+`secrets/secrets.yaml` (sops-nix: `secret ollama_proxy_litellm_key_<hostname>
+... cannot be found`). Add the key first, then enable.
+
+## Real Ollama on the same Mac
+
+Both want port 11434. Activation refuses while another program listens there
+and names it:
+
+```
+error: ollama-proxy: port 11434 is already in use by pid 777 (/opt/homebrew/Cellar/ollama/…/bin/ollama).
+```
+
+The refusal stops the whole activation, so the nightly update on that Mac
+fails the same way until this is fixed. Stop it (`brew services stop ollama`,
+or quit Ollama.app) and rebuild, or turn the proxy off. If real Ollama starts
+later, whichever started first keeps the port; the proxy retries every 10
+seconds.
+
+## Turn it off
+
+Delete `services.rh7.ollamaProxy.enable = true;` from the host's file
+(`configurations/macos/rouven-m5-pro.nix`) and rebuild. nix-darwin unloads the
+agent. Afterwards, delete the host's key from `secrets/secrets.yaml` and revoke
+it in LiteLLM.
+
+## Add a machine
+
+1. Owner: mint a LiteLLM virtual key for the host, with a monthly budget, and
+   add it to `secrets/secrets.yaml` (`sops secrets/secrets.yaml`) as
+   `ollama_proxy_litellm_key_<hostname>`.
+2. The host needs sops (mkMac `needsSecrets`, the default) and its own host
+   file (mkMac `hostFile`, `configurations/macos/<hostname>.nix`). In that
+   file: `services.rh7.ollamaProxy.enable = true;`.
+3. Stop real Ollama on that Mac, then rebuild.
+
+## Upgrading OllamaProxy
+
+`modules/darwin/ollama-proxy/package.nix` pins the release tag. To move it:
+change `rev`, `version` and `hash`, regenerate `deps.json` with the command in
+that file's header, and repeat the client checks from rh7/dotfiles#169. Do not
+pin upstream `main` at 68043d35: it crashes at startup.

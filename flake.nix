@@ -133,6 +133,8 @@
         ] ++ nixpkgs.lib.optionals needsSecrets [
           sops-nix.darwinModules.sops
           ./modules/secrets.nix
+          # Off by default; hosts enable it in their hostFile.
+          ./modules/darwin/ollama-proxy
         ] ++ nixpkgs.lib.optional (hostFile != null) hostFile
           ++ extraModules;
       };
@@ -205,6 +207,7 @@
         # Staged rollout — validate the weekly updater here for a few weeks
         # before promoting it to modules/common.nix for the whole fleet.
         extraHomeModules = [ ./modules/home/profiles/weekly-update.nix ];
+        hostFile = ./configurations/macos/rouven-m5-pro.nix;
       };
 
       "rouven-air-m2" = mkMac {

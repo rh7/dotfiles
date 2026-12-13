@@ -35,3 +35,19 @@ home-manager-agent-domains
 # nix-darwin security.pki: `cat` of the nss-cacert bundle plus any configured
 # certificates — configuration-specific, one shell line.
 ca-certificates.crt
+
+# OllamaProxy (modules/darwin/ollama-proxy, hosts that enable it): a package of
+# this flake, not nixpkgs, so Hydra never builds it. One small `dotnet build`
+# against the cached -bin SDK; its NuGet packages are fixed-output fetches.
+# About a minute.
+ollama-proxy-*
+# Its inputs Hydra does not hold for aarch64-darwin: each NuGet package the
+# build restores (deps.json, plus the SDK's own osx-arm64 runtime, apphost,
+# ILLink and ILCompiler packs) is a fixed-output download unzipped into a
+# directory, and dotnet-hook copies one setup-hook file. No compiler runs.
+Microsoft.*
+runtime.osx-arm64.Microsoft.*
+Polly.*
+MinVer-*
+System.*
+dotnet-hook

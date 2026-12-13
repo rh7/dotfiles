@@ -12,7 +12,7 @@ gets sops-nix secrets (`needsSecrets = true`) unless marked otherwise.
 | Config | Machine | Role | Extras |
 |--------|---------|------|--------|
 | `m5-air` | MacBook Air M5 | workstation | `macbook.nix` |
-| `rouven-m5-pro` | MacBook Pro M5 (user `rouven`) | workstation | `macbook.nix`, `weekly-update.nix` (staged) |
+| `rouven-m5-pro` | MacBook Pro M5 (user `rouven`) | workstation | `macbook.nix`, `weekly-update.nix` (staged), `rouven-m5-pro.nix` ([OllamaProxy](docs/ollama-proxy.md) trial) |
 | `rouven-air-m2` | MacBook Air M2 | workstation | `macbook.nix` |
 | `rouven-air-m3` | MacBook Air M3 | workstation | `macbook.nix` |
 | `rouven-pro-m4` | MacBook Pro M4 | workstation | `macbook.nix` |
@@ -444,6 +444,7 @@ modules/
     restic-backup.nix                  # opt-in daily restic backup -> Studio REST server (mkMac resticBackup = true)
     fleet-launcher.nix                 # /usr/local/libexec/rh7-fleet-launcher: ONE binary for the audit + restic jobs (optional Full Disk Access grant)
     fleet-audit.nix                    # daily audit scheduler: home-manager LaunchAgent (default) or, household, a system LaunchDaemon run as the primary user
+    ollama-proxy/                      # opt-in Ollama API on 127.0.0.1:11434 backed by LiteLLM (docs/ollama-proxy.md); hosts enable it in their hostFile
     profiles/                          # Composable app sets (Homebrew casks/brews)
       core.nix                         #   1password, chrome, arc, raycast, tailscale, hex
       dev-apps.nix                     #   cursor, ghostty, zed, orbstack, wezterm
@@ -486,6 +487,7 @@ configurations/
     mac-studio.nix                     # Mac Studio overrides (Lima, power settings, FileVault check)
     mac-studio-firewall.nix            # Studio application firewall: on, stealth off, per-app rules (scripts/studio-firewall-rules.sh), re-applied by org.rh7.studio-firewall-rules
     kassie-mbp-m1.nix                  # shared M1 Pro: adopted casks only
+    rouven-m5-pro.nix                  # M5 Pro host file: OllamaProxy trial
     home-household.nix                 # minimal home-manager (mkMac homeProfile = "household"): no LaunchAgent, no dotfiles
   nixos/
     home.nix                           # NixOS user config (imports dev + editor + docker + Search Light)
@@ -692,3 +694,4 @@ mackup restore   # on new machine
 - [`rh7/rh-device-management`](https://github.com/rh7/rh-device-management) — Private config service, agent registry, fleet orchestration
 - [`rhclaw/catalog-agent`](https://github.com/rhclaw/catalog-agent) — Lightweight service discovery agent
 - [Device Management Guide](docs/device-guide.md) — Full onboarding and audit workflow
+- [OllamaProxy](docs/ollama-proxy.md) — Ollama API backed by LiteLLM: what it is, turning it off, adding a machine
