@@ -23,7 +23,8 @@ bad() { echo "::error::$*"; fail=1; }
 setting() {
   jq -c --arg n "$1" '(if has("derivations") then .derivations else . end)
     | [.[] | select(.name == $n)] | if length == 1 then .[0] else error("\($n): \(length) derivations") end
-    | (.structuredAttrs.value // .env.value) | if type == "string" then fromjson else . end' <<<"$drvs"
+    | (.structuredAttrs // (.env.__json | if . == null then null else fromjson end) // .env).value
+    | if type == "string" then fromjson else . end' <<<"$drvs"
 }
 
 SUMMARY='c: {
@@ -66,7 +67,9 @@ for h in $ENABLED_HOSTS; do
     || bad "$h: sops secret ollama_proxy_litellm_key_$h missing or not owned by the primary user: $d"
 
   # The launcher's derivation closure holds the two generated JSON files; the
-  # content is the `value` attribute pkgs.formats.json passes to its builder.
+  # content is the `value` attribute pkgs.formats.json passes to its builder
+  # (structured attrs: `structuredAttrs` in newer Nix, `env.__json` in the
+  # runner's Nix 2.24).
   launcher_drv=$(nix eval --raw "$host" --apply 'c: builtins.head (builtins.attrNames
     (builtins.getContext (builtins.head c.launchd.user.agents.ollama-proxy.serviceConfig.ProgramArguments)))')
   drvs=$(nix derivation show -r "$launcher_drv^*")
