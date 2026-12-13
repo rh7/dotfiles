@@ -5,8 +5,9 @@
 #     trial, rh7/dotfiles#169); every other darwinConfiguration has no
 #     org.rh7.ollama-proxy agent;
 #   - on each enabled host: the user agent runs one launcher with KeepAlive,
-#     the activation checks run ./port-check.sh 11434 11435, and the sops
-#     secret ollama_proxy_litellm_key_<host> is owned by the primary user;
+#     the activation checks run ./port-check.sh <primary user> 11434 11435,
+#     and the sops secret ollama_proxy_litellm_key_<host> is owned by the
+#     primary user;
 #   - the generated config listens on loopback 11434 only, accepts only local
 #     Host headers, points at the LiteLLM URL, holds no API key, and keeps the
 #     admin UI off on loopback.
@@ -55,14 +56,14 @@ for h in $ENABLED_HOSTS; do
       label = a.Label;
       args = builtins.length a.ProgramArguments;
       keepAlive = a.KeepAlive;
-      portCheck = builtins.match \".*/bash [^ ]+-port-check[.]sh 11434 11435\\n.*\"
+      portCheck = builtins.match \".*/bash [^ ]+-port-check[.]sh '?\${c.system.primaryUser}'? 11434 11435\\n.*\"
         (builtins.unsafeDiscardStringContext c.system.checks.text) != null;
       secretOwner = if s == null then null else s.owner;
       primaryUser = c.system.primaryUser;
     }")
   jq -e '.label == "org.rh7.ollama-proxy" and .args == 1 and .keepAlive == true' <<<"$d" >/dev/null \
     || bad "$h: launchd agent not as expected: $d"
-  jq -e '.portCheck' <<<"$d" >/dev/null || bad "$h: system.checks does not run port-check.sh 11434 11435"
+  jq -e '.portCheck' <<<"$d" >/dev/null || bad "$h: system.checks does not run port-check.sh <primary user> 11434 11435"
   jq -e '.secretOwner != null and .secretOwner == .primaryUser' <<<"$d" >/dev/null \
     || bad "$h: sops secret ollama_proxy_litellm_key_$h missing or not owned by the primary user: $d"
 

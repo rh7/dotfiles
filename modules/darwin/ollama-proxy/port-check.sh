@@ -1,19 +1,27 @@
 #!/usr/bin/env bash
 # Activation check for modules/darwin/ollama-proxy: refuse to activate while
-# something other than OllamaProxy listens on one of its ports (11434: real
-# Ollama, from `ollama serve`, `brew services start ollama` or Ollama.app;
-# 11435: its health listener). Runs as root in nix-darwin's system.checks,
-# before any launchd agent is (re)loaded.
+# something other than this module's agent listens on one of its ports (11434:
+# real Ollama, from `ollama serve`, `brew services start ollama` or
+# Ollama.app; 11435: the proxy's health listener). Runs as root in nix-darwin's
+# system.checks, before any launchd agent is (re)loaded.
 #
-# Usage: port-check.sh <port>...
-# Exit 0: every port free, or held only by a Nix-built OllamaProxy (any
-# version, so an upgrade passes). Exit 1: held by another process, named on
-# stderr, or lsof could not tell.
-# Test seams: OLLAMA_PROXY_LSOF, OLLAMA_PROXY_PS (scripts/tests/ollama-proxy-port-check.test.sh).
+# Usage: port-check.sh <user> <port>...
+# Exit 0: every port free, or held only by the running org.rh7.ollama-proxy
+# job of <user> (an upgrade: activation reloads that job). Exit 1: held by any
+# other process, named on stderr (a hand-started OllamaProxy too: reloading
+# the job cannot stop it), or lsof could not tell.
+# Test seams: OLLAMA_PROXY_{LSOF,PS,LAUNCHCTL,ID} (scripts/tests/ollama-proxy-port-check.test.sh).
 set -euo pipefail
 
 lsof=${OLLAMA_PROXY_LSOF:-/usr/sbin/lsof}
 ps=${OLLAMA_PROXY_PS:-/bin/ps}
+launchctl=${OLLAMA_PROXY_LAUNCHCTL:-/bin/launchctl}
+id=${OLLAMA_PROXY_ID:-/usr/bin/id}
+
+user=$1; shift
+# The job's pid, if it runs: the launcher execs the proxy, so they share it.
+managed=$("$launchctl" print "gui/$("$id" -u "$user")/org.rh7.ollama-proxy" 2>/dev/null \
+  | awk '$1 == "pid" && $2 == "=" { print $3; exit }' || true)
 
 fail=0
 for port in "$@"; do
@@ -28,13 +36,8 @@ for port in "$@"; do
     exit 1
   fi
   for pid in $out; do
-    # macOS `comm` is argv[0]: the apphost path from the package's wrapper, or
-    # the wrapper's own path should it ever keep argv[0].
+    [ "$pid" = "$managed" ] && continue
     exe=$("$ps" -o comm= -p "$pid" || true)
-    case $exe in
-      /nix/store/*-ollama-proxy-*/lib/ollama-proxy/OllamaProxy) continue ;;
-      /nix/store/*-ollama-proxy-*/bin/OllamaProxy) continue ;;
-    esac
     echo "error: ollama-proxy: port $port is already in use by pid $pid (${exe:-unknown process})." >&2
     fail=1
   done

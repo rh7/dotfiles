@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Coverage for modules/darwin/ollama-proxy/port-check.sh, the activation check
 # that refuses to switch while real Ollama holds 127.0.0.1:11434 (or anything
-# holds 11435). Stub lsof/ps stand in for macOS's: a refusal must name the
-# foreign process, our own proxy (any Nix-built version: an upgrade) must
-# pass, and an lsof failure must not read as a free port.
+# holds 11435). Stub lsof/ps/launchctl/id stand in for macOS's: a refusal
+# must name the foreign process, the running org.rh7.ollama-proxy job (an
+# upgrade) must pass, a hand-started OllamaProxy must not, and an lsof
+# failure must not read as a free port.
 #
 # Run: bash scripts/tests/ollama-proxy-port-check.test.sh
 set -uo pipefail
@@ -30,23 +31,32 @@ cat >"$T/ps" <<STUB
 eval "pid=\\\${\$#}"
 cat "$T/exe.\$pid" 2>/dev/null
 STUB
-chmod +x "$T/lsof" "$T/ps"
-export OLLAMA_PROXY_LSOF="$T/lsof" OLLAMA_PROXY_PS="$T/ps"
+# Stub launchctl: `print gui/<uid>/<label>` prints a launchctl-style dump with
+# the job's pid from $T/managed, or fails like launchctl for an unknown job.
+cat >"$T/launchctl" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >"$T/launchctl.argv"
+[ -s "$T/managed" ] || { echo "Could not find service" >&2; exit 113; }
+printf 'gui/501/org.rh7.ollama-proxy = {\n\tactive count = 1\n\tpid = %s\n\tstate = running\n}\n' "\$(cat "$T/managed")"
+STUB
+cat >"$T/id" <<'STUB'
+#!/bin/sh
+[ "$*" = "-u rouven" ] && echo 501
+STUB
+chmod +x "$T/lsof" "$T/ps" "$T/launchctl" "$T/id"
+export OLLAMA_PROXY_LSOF="$T/lsof" OLLAMA_PROXY_PS="$T/ps" OLLAMA_PROXY_LAUNCHCTL="$T/launchctl" OLLAMA_PROXY_ID="$T/id"
 
 pass=0; fail=0
 check() { if [ "$2" = "$3" ]; then pass=$((pass + 1)); echo "  ok   $1"; else fail=$((fail + 1)); echo "  FAIL $1: got [$2] want [$3]"; fi; }
 # listeners <port> [<pid> <exe>]...: the listeners on <port>; clears all others.
 listeners() {
-  rm -f "$T"/pids.* "$T"/exe.* "$T/lsof.rc" "$T/lsof.argv"
+  rm -f "$T"/pids.* "$T"/exe.* "$T/lsof.rc" "$T/lsof.argv" "$T/managed"
   local port=$1; shift; : >"$T/pids.$port"
   while [ $# -gt 0 ]; do echo "$1" >>"$T/pids.$port"; echo "$2" >"$T/exe.$1"; shift 2; done
 }
-run() { bash "$SCRIPT" 11434 11435 2>"$T/err"; echo $?; }
+run() { bash "$SCRIPT" rouven 11434 11435 2>"$T/err"; echo $?; }
 
 ours=/nix/store/q9bd97x8w41y4s8iib44vivl6fydjj9z-ollama-proxy-0.1.0/lib/ollama-proxy/OllamaProxy
-older=/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-ollama-proxy-0.0.9/lib/ollama-proxy/OllamaProxy
-wrapper=/nix/store/q9bd97x8w41y4s8iib44vivl6fydjj9z-ollama-proxy-0.1.0/bin/OllamaProxy
-launcher=/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-ollama-proxy-launcher
 
 echo "ports free"
 listeners 11434
@@ -54,13 +64,19 @@ check "exit 0" "$(run)" 0
 check "asks for TCP listeners on each port only" "$(cat "$T/lsof.argv")" \
   "$(printf '%s\n' "-nP -t -iTCP:11434 -sTCP:LISTEN" "-nP -t -iTCP:11435 -sTCP:LISTEN")"
 
-echo "held by our proxy, also a different version and one shown as the wrapper path"
-listeners 11434 501 "$ours" 502 "$older" 503 "$wrapper"
+echo "held by the running org.rh7.ollama-proxy job"
+listeners 11434 1501 "$ours"; echo 1501 >"$T/managed"
 check "exit 0" "$(run)" 0
 check "silent" "$(cat "$T/err")" ""
+check "asks launchd for the primary user's job" "$(cat "$T/launchctl.argv")" "print gui/501/org.rh7.ollama-proxy"
 
-echo "a store path that only looks like ours"
-listeners 11434 504 "$launcher"
+echo "the same OllamaProxy started by hand while the job runs elsewhere"
+listeners 11434 1502 "$ours"; echo 1501 >"$T/managed"
+check "exit 1" "$(run)" 1
+grep -q "pid 1502 ($ours)" "$T/err"; check "named" $? 0
+
+echo "the same OllamaProxy started by hand, no job loaded"
+listeners 11434 1502 "$ours"
 check "exit 1" "$(run)" 1
 
 echo "the health port held by something else"
@@ -91,7 +107,7 @@ grep -q 'pid 801 (/usr/local/bin/OllamaProxy)' "$T/err"; check "foreign OllamaPr
 grep -q 'pid 802 (unknown process)' "$T/err"; check "vanished pid named" $? 0
 
 echo "ours plus Ollama.app on the same port"
-listeners 11434 501 "$ours" 900 /Applications/Ollama.app/Contents/Resources/ollama
+listeners 11434 1501 "$ours" 900 /Applications/Ollama.app/Contents/Resources/ollama; echo 1501 >"$T/managed"
 check "exit 1" "$(run)" 1
 check "only the foreign one named" "$(grep -c 'already in use' "$T/err")" 1
 

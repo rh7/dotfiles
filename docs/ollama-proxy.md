@@ -73,7 +73,9 @@ A host that enables the proxy does not build until its key is in
 ## Real Ollama on the same Mac
 
 Both want port 11434. Activation refuses while another program listens there,
-or on 11435 (the proxy's health port), and names it:
+or on 11435 (the proxy's health port), and names it. Only the running
+`org.rh7.ollama-proxy` agent passes; an OllamaProxy started by hand is refused
+too, because reloading the agent cannot stop it.
 
 ```
 error: ollama-proxy: port 11434 is already in use by pid 777 (/opt/homebrew/Cellar/ollama/…/bin/ollama).

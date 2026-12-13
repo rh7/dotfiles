@@ -133,7 +133,7 @@ in
     sops.secrets.${secretName}.owner = user;
 
     system.checks.text = lib.mkAfter ''
-      ${pkgs.bash}/bin/bash ${./port-check.sh} ${toString port} ${toString (port + 1)}
+      ${pkgs.bash}/bin/bash ${./port-check.sh} ${lib.escapeShellArg user} ${toString port} ${toString (port + 1)}
     '';
 
     launchd.user.agents.ollama-proxy.serviceConfig = {
