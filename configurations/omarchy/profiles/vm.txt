@@ -1,0 +1,15 @@
+# vm — an Omarchy guest in UTM/QEMU on a Mac (aarch64), not real hardware.
+# List it before `dev` in the host file: the Vulkan driver must be in place
+# before Zed's installer asks pacman for one.
+# Format: configurations/omarchy/README.md.
+
+# Software Vulkan (lavapipe). Zed needs a vulkan-driver; installed without a
+# prompt, pacman picks the first provider, nvidia-utils (~900 MiB, useless in
+# a VM). Try Omarchy's VM already renders in software.
+pkg     | vulkan-swrast
+
+# After the package: applying this restarts tailscaled.
+# UTM's shared (NAT) network drops Tailscale's full-size packets: pings up to
+# ~1180 bytes pass, 1200 and up vanish, so small API calls work and the 177 KB
+# collector fetch hangs (enroll fails). An MTU of 1200 gets them through.
+system  | tailscale-mtu | 1200

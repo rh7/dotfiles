@@ -38,6 +38,12 @@
 # nothing (exit 2). Omarchy installer lines must name an omarchy-install-*
 # command — the list declares software, it is not a place for arbitrary shell.
 #
+# SYSTEM SETTINGS. `system | <setting> | <value>` lines set one of a fixed set
+# of machine settings this script knows how to write (see SYSTEM_SETTINGS
+# below) — what the Macs get from nix-darwin modules. Same rules as apps: a
+# presence check (the file already says exactly this), planned before applied,
+# idempotent; removing the line leaves the setting in place.
+#
 # Exit: 0 ok / plan shown, 1 a line failed, 2 bad list or not Omarchy, 64 usage.
 set -euo pipefail
 
@@ -60,6 +66,9 @@ AUDIT_UNIT="fleet-audit"
 # succeeds. A sentinel without a marker (installed by hand) counts as present.
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/rh7-omarchy-apply"
 HOOK_NAME="rh7-apps"
+# Prefix for the system files `system` lines write. Empty on a machine; the
+# tests point it at a scratch directory.
+SYS_ROOT="${OMARCHY_APPLY_ROOT:-}"
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf 'omarchy-apply: %s\n' "$*" >&2; }
@@ -163,7 +172,7 @@ fi
 # A machine's list is its host file, configurations/omarchy/hosts/<hostname>.txt.
 # A host file holds `profile | <name>` lines (each pulls in
 # configurations/omarchy/profiles/<name>.txt) and may add lines of its own.
-# Profiles hold only app lines: they cannot pull in other profiles. An app that
+# Profiles hold only app and system lines: they cannot pull in other profiles. An app that
 # appears in two profiles is installed once. A machine with no host file gets
 # hosts/default.txt and a warning: it is not in the fleet's list yet.
 if [ "$FROM_HOOK" -eq 1 ]; then
@@ -279,6 +288,15 @@ parse() {
           [[ $b =~ $PKG_RE ]] || { bad "needs a presence check: <package> or app:<launcher name>"; continue; }
         fi
         [ -z "$c" ] || { bad "omarchy takes two fields"; continue; } ;;
+      system)
+        case "$a" in
+          config-service-pin)
+            [[ $b =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || { bad "config-service-pin must be http(s)://<host>[:port]"; continue; } ;;
+          tailscale-mtu)
+            [[ $b =~ ^[0-9]{3,4}$ ]] && [ "$b" -ge 1000 ] && [ "$b" -le 1500 ] || { bad "tailscale-mtu must be a number from 1000 to 1500"; continue; } ;;
+          *) bad "unknown system setting '$a' (config-service-pin, tailscale-mtu)"; continue ;;
+        esac
+        [ -z "$c" ] || { bad "system takes two fields"; continue; } ;;
       webapp)
         [[ -n $a && $a != */* ]] || { bad "launcher name must be non-empty without '/'"; continue; }
         [[ $b =~ ^https://[^[:space:]]+$ ]] || { bad "web app URL must be https"; continue; }
@@ -312,6 +330,45 @@ fi
 command -v pacman >/dev/null 2>&1 || { warn "pacman not found — this is not an Arch/Omarchy machine"; exit 2; }
 pkg_present() { pacman -Q -- "$1" >/dev/null 2>&1; }
 app_present() { [ -f "$APPS_DIR/$1.desktop" ]; }
+# ── System settings: the file each one owns and what it must contain ─────────
+#   config-service-pin  /etc/rh7/config-service — the fleet's config-service pin
+#                       (collector-runner, audit-device, deploy-request read it;
+#                       on the Macs modules/darwin/config-service-pin.nix writes it).
+#   tailscale-mtu       a tailscaled drop-in setting TS_DEBUG_MTU. A UTM guest on
+#                       the shared (NAT) network loses Tailscale's full-size
+#                       packets: small requests work, a 177 KB collector fetch
+#                       hangs. 1200 gets them through.
+setting_path() {
+  case "$1" in
+    config-service-pin) printf '%s/etc/rh7/config-service' "$SYS_ROOT" ;;
+    tailscale-mtu) printf '%s/etc/systemd/system/tailscaled.service.d/rh7-mtu.conf' "$SYS_ROOT" ;;
+  esac
+}
+setting_content() {
+  case "$1" in
+    config-service-pin) printf '%s\n' "$2" ;;
+    tailscale-mtu) printf '# rh7/dotfiles: written by scripts/omarchy-apply.sh (system | tailscale-mtu).\n[Service]\nEnvironment=TS_DEBUG_MTU=%s\n' "$2" ;;
+  esac
+}
+setting_present() {  # setting value
+  local path; path="$(setting_path "$1")"
+  [ -r "$path" ] && [ "$(cat "$path")" = "$(setting_content "$1" "$2")" ]
+}
+apply_setting() {  # setting value
+  local path tmp rc=0
+  path="$(setting_path "$1")"
+  tmp="$(mktemp)" || return 1
+  setting_content "$1" "$2" >"$tmp"
+  sudo install -D -m 0644 "$tmp" "$path" || rc=$?
+  rm -f "$tmp"
+  [ "$rc" -eq 0 ] || return "$rc"
+  if [ "$1" = tailscale-mtu ]; then
+    # Only if tailscaled runs; otherwise it reads the drop-in on its next start.
+    sudo systemctl daemon-reload || return
+    ! systemctl is-active --quiet tailscaled.service || sudo systemctl try-restart tailscaled.service
+  fi
+}
+
 failed_marker() { printf '%s/failed/%s' "$STATE_DIR" "$(printf '%s' "$1" | tr -c 'a-zA-Z0-9._-' '_')"; }
 sentinel_present() {  # index — the line's own check, ignoring any pending marker
   local i="$1"
@@ -319,11 +376,12 @@ sentinel_present() {  # index — the line's own check, ignoring any pending mar
     pkg|aur) pkg_present "${F1[$i]}" ;;
     omarchy) if [[ ${F2[$i]} == app:* ]]; then app_present "${F2[$i]#app:}"; else pkg_present "${F2[$i]}"; fi ;;
     webapp) app_present "${F1[$i]}" ;;
+    system) setting_present "${F1[$i]}" "${F2[$i]}" ;;
   esac
 }
 present() {  # index
   local i="$1"
-  if [ "${KIND[$i]}" = omarchy ] && [ -e "$(failed_marker "${F1[$i]}")" ]; then return 1; fi
+  if [[ ${KIND[$i]} == omarchy || ${KIND[$i]} == system ]] && [ -e "$(failed_marker "${F1[$i]}")" ]; then return 1; fi
   sentinel_present "$i"
 }
 label() {
@@ -332,6 +390,7 @@ label() {
     pkg|aur) printf '%-7s %s' "${KIND[$i]}" "${F1[$i]}" ;;
     omarchy) printf '%-7s %s' omarchy "${F1[$i]}" ;;
     webapp) printf '%-7s %s (%s)' webapp "${F1[$i]}" "${F2[$i]}" ;;
+    system) printf '%-7s %s = %s' system "${F1[$i]}" "${F2[$i]}" ;;
   esac
 }
 
@@ -403,12 +462,16 @@ for i in "${missing[@]}"; do
       mkdir -p "$STATE_DIR/failed" && : >"$(failed_marker "${F1[$i]}")"
       read -ra words <<<"${F1[$i]}"; run_installer "${words[@]}" || rc=$? ;;
     webapp) omarchy-webapp-install "${F1[$i]}" "${F2[$i]}" "${F3[$i]}" || rc=$? ;;
+    system)
+      # Same marker: the file can be written and the restart after it fail.
+      mkdir -p "$STATE_DIR/failed" && : >"$(failed_marker "${F1[$i]}")"
+      apply_setting "${F1[$i]}" "${F2[$i]}" || rc=$? ;;
   esac
   # Trust the presence check over the exit code: an installer can exit 0
   # without installing (pacman sometimes does), or launch-and-return. An
   # installer's marker is cleared only after a verified success.
   if [ "$rc" -eq 0 ] && sentinel_present "$i"; then
-    [ "${KIND[$i]}" != omarchy ] || rm -f "$(failed_marker "${F1[$i]}")"
+    [[ ${KIND[$i]} != omarchy && ${KIND[$i]} != system ]] || rm -f "$(failed_marker "${F1[$i]}")"
     done_+=("$(label "$i")")
   else
     failed+=("$(label "$i") (${SRC_OF[$i]}, exit $rc)")

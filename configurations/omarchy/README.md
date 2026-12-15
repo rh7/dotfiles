@@ -27,10 +27,12 @@ than quietly getting less.
 |------|---------|----------|
 | `rouven-air-m2-omarchy` | MacBook Air M2, Omarchy side of the dual boot (aarch64). The macOS side is `rouven-air-m2`. | all six |
 | `rouven-thinkpad-omarchy` | ThinkPad X1 (x86_64) | all six |
+| `rouven-m5-pro-omarchy` | Omarchy VM (QEMU/UTM, aarch64) on the MacBook Pro M5 (`rouven-m5-pro`) | `base-cli`, `vm`, `dev` |
 
 | Profile | For |
 |---------|-----|
 | `base-cli` | every machine, VMs included: Tailscale (the fleet reaches the config service over it) and the CLI tools from `modules/common.nix` Omarchy does not ship |
+| `vm` | an Omarchy guest in UTM/QEMU: Tailscale MTU 1200 (UTM's shared network drops full-size packets) and software Vulkan, so Zed's install does not pull in nvidia-utils. List it before `dev`. |
 | `desktop` | a machine a person sits at: 1Password, browsers, Dropbox (x86_64; rclone on aarch64) |
 | `dev` | Ghostty, Zed, Cursor, Claude desktop, Herdr desktop app, Ollama, Termius (x86_64) |
 | `comms` | Signal, Telegram, Element, Slack |
@@ -39,7 +41,7 @@ than quietly getting less.
 
 A new machine: add `hosts/<hostname>.txt` with the profiles it needs, then run
 the script there (`--apply`, then `--install` once: post-update hook, daily
-audit timer, and the machine's SSH key `~/.ssh/id_ed25519` if it has none). A VM usually wants only `base-cli` and `dev`.
+audit timer, and the machine's SSH key `~/.ssh/id_ed25519` if it has none). A VM usually wants `base-cli`, `vm` and `dev`, in that order.
 
 ## Line format
 
@@ -54,12 +56,30 @@ omarchy | <omarchy-install-* command [args]> | <package> or app:<launcher name>
         the third field is how we know it already ran.
 webapp  | <launcher name> | <https url> [| <https icon url>]
         icon omitted = fetched from the site.
+system  | <setting> | <value>
+        one of the machine settings below; written with sudo, only when the
+        file does not already say exactly this.
 ```
+
+`system` settings (a fixed set: the script knows each file and its format, so
+a list cannot run arbitrary commands as root):
+
+| Setting | Value | Writes |
+|---------|-------|--------|
+| `config-service-pin` | `http(s)://<host>[:port]` | `/etc/rh7/config-service`, as `modules/darwin/config-service-pin.nix` does on the Macs |
+| `tailscale-mtu` | 1000–1500 | `/etc/systemd/system/tailscaled.service.d/rh7-mtu.conf` (`TS_DEBUG_MTU`), then restarts tailscaled if it runs |
+
+Like apps, a `system` line is additive: deleting it leaves the setting in place.
+
+The hook runs the machine's local script against `origin/main`'s lists. A
+script from before `system` lines rejects the whole list, so add one to a
+shared profile only after every machine using it has pulled `~/dotfiles`.
 
 - Any app line can be limited to one CPU architecture: `pkg@x86_64`,
   `webapp@aarch64`. Apps with no aarch64 Linux build get a web-app stand-in on
   the M2 Air.
-- Profiles cannot pull in other profiles. An app in two profiles is installed once.
+- Profiles cannot pull in other profiles. An app in two profiles is installed once;
+  one `system` setting with two different values is an error.
 - The whole list (host file plus its profiles) is validated before anything
   runs; one bad line installs nothing.
 - Prefer `pkg` over `aur`: Omarchy's repo ships prebuilt, signed copies of
