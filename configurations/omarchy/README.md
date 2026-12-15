@@ -27,6 +27,7 @@ than quietly getting less.
 |------|---------|----------|
 | `rouven-air-m2-omarchy` | MacBook Air M2, Omarchy side of the dual boot (aarch64). The macOS side is `rouven-air-m2`. | all six |
 | `rouven-thinkpad-omarchy` | ThinkPad X1 (x86_64) | all six |
+| `rouven-m5-pro-omarchy` | Omarchy VM (QEMU/UTM, aarch64) on the MacBook Pro M5 (`rouven-m5-pro`) | `base-cli`, `dev` |
 
 | Profile | For |
 |---------|-----|

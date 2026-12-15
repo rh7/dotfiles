@@ -1,0 +1,4 @@
+# rouven-m5-pro-omarchy — Omarchy VM (QEMU/UTM, aarch64) on the MacBook Pro M5. macOS host: rouven-m5-pro.
+
+profile | base-cli
+profile | dev
