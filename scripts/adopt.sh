@@ -284,7 +284,7 @@ find_config_service() {
     esac
     if _config_service_answers "$url"; then
       echo "WARN: no config-service pin on this host; discovered $url by probing." >&2
-      echo "      Pin it:  echo $url | sudo tee $CONFIG_SERVICE_PIN_SYSTEM" >&2
+      echo "      Pin it:  sudo mkdir -p ${CONFIG_SERVICE_PIN_SYSTEM%/*} && echo $url | sudo tee $CONFIG_SERVICE_PIN_SYSTEM" >&2
       printf '%s\n' "$url"
       return 0
     fi
