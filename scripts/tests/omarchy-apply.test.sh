@@ -6,7 +6,8 @@
 # changes nothing, apply installs only what is missing and is idempotent, one
 # failure does not stop the rest, a bad list installs nothing, without a
 # terminal only web apps install, --ref reads the commit not the working tree,
-# and --install writes the hook and the timer.
+# system settings are written exactly, only when they differ, and bad ones
+# are rejected, and --install writes the hook and the timer.
 #
 # Run: bash scripts/tests/omarchy-apply.test.sh
 set -uo pipefail
@@ -46,12 +47,12 @@ stub sudo 'case "$1" in -v) exit 0;; -n) [ "${SUDO_OK:-1}" = 1 ];; *) exec "$@";
 stub notify-send 'echo "notify $*" >>"$STATE/calls"'
 
 reset() {
-  rm -rf "${T:?}/state" "${T:?}/home"; mkdir -p "$T/state" "$T/home"
+  rm -rf "${T:?}/state" "${T:?}/home" "${T:?}/root"; mkdir -p "$T/state" "$T/home" "$T/root"
   : >"$T/state/installed"; : >"$T/state/calls"
 }
 run() {  # args...; sets OUT, RC
   OUT="$(cd "$T" && STATE="$T/state" HOME="$T/home" XDG_DATA_HOME="$T/home/.local/share" \
-    XDG_CONFIG_HOME="$T/home/.config" OMARCHY_APPLY_ARCH="${ARCH:-x86_64}" \
+    XDG_CONFIG_HOME="$T/home/.config" OMARCHY_APPLY_ROOT="$T/root" OMARCHY_APPLY_ARCH="${ARCH:-x86_64}" \
     OMARCHY_APPLY_HOST="${HOSTN:-testhost}" OMARCHY_APPLY_REPO="${REPO:-$REPO_ROOT}" \
     PATH="$STUBS:/usr/bin:/bin" bash "$SCRIPT" "$@" </dev/null 2>&1)"
   RC=$?
@@ -299,6 +300,62 @@ for badline in \
   check "exit 2 for: $badline" "$RC" "2"
   check "nothing installed for: $badline" "$(calls)" ""
 done
+
+echo "== system settings"
+cat >"$T/sys.txt" <<'EOF'
+system | config-service-pin | http://100.100.241.110:3456
+system | tailscale-mtu      | 1200
+EOF
+pin="$T/root/etc/rh7/config-service"
+mtu="$T/root/etc/systemd/system/tailscaled.service.d/rh7-mtu.conf"
+reset
+run --list "$T/sys.txt"
+check "plan exits 0" "$RC" "0"
+has "plan names the pin" "$OUT" "would install: system  config-service-pin = http://100.100.241.110:3456"
+has "plan names the MTU" "$OUT" "would install: system  tailscale-mtu = 1200"
+if [ -e "$pin" ] || [ -e "$mtu" ]; then bad "plan writes no system file"; else ok "plan writes no system file"; fi
+run --list "$T/sys.txt" --apply
+check "apply exits 0" "$RC" "0"
+check "pin file is exactly the URL (what the Macs write)" "$(cat "$pin")" "http://100.100.241.110:3456"
+has "MTU drop-in sets TS_DEBUG_MTU" "$(cat "$mtu")" "Environment=TS_DEBUG_MTU=1200"
+has "MTU drop-in is a [Service] section" "$(cat "$mtu")" "[Service]"
+check "system files are 644" "$(stat -c %a "$pin") $(stat -c %a "$mtu")" "644 644"
+has "systemd reloaded" "$(calls)" "systemctl daemon-reload"
+has "tailscaled restarted only if running" "$(calls)" "systemctl try-restart tailscaled.service"
+has "summary" "$OUT" "installed 2, failed 0"
+: >"$T/state/calls"
+run --list "$T/sys.txt" --apply
+has "second run: nothing missing" "$OUT" "0 missing"
+check "second run: no restart" "$(calls)" ""
+echo "http://rouvens-mac-studio:3456" >"$pin"
+run --list "$T/sys.txt"
+has "a different pin is planned to be replaced" "$OUT" "would install: system  config-service-pin"
+hasnt "the matching MTU is left alone" "$OUT" "tailscale-mtu"
+run --list "$T/sys.txt" --apply
+check "the pin is rewritten" "$(cat "$pin")" "http://100.100.241.110:3456"
+hasnt "a pin change does not restart tailscaled" "$(calls)" "try-restart"
+for badline in \
+  'system | ssh-root-login | yes' \
+  'system | config-service-pin | ftp://studio:3456' \
+  'system | config-service-pin | http://studio:3456/path' \
+  'system | config-service-pin | http://studio:3456; rm -rf /' \
+  'system | tailscale-mtu | 900' \
+  'system | tailscale-mtu | 1501' \
+  'system | tailscale-mtu | big' \
+  'system | tailscale-mtu | 1200 | extra'; do
+  reset
+  printf 'pkg | ghostty\n%s\n' "$badline" >"$T/bad.txt"
+  run --list "$T/bad.txt" --apply
+  check "exit 2 for: $badline" "$RC" "2"
+  check "nothing installed for: $badline" "$(calls)" ""
+done
+R4="$T/r4"; rm -rf "$R4"; mkrepo "$R4"
+printf 'system | tailscale-mtu | 1200\n' >"$R4/configurations/omarchy/profiles/base.txt"
+printf 'system | tailscale-mtu | 1280\n' >"$R4/configurations/omarchy/profiles/gui.txt"
+reset
+REPO="$R4" HOSTN=box run --apply
+check "same setting, two values in two profiles: exit 2" "$RC" "2"
+has "conflict reported" "$OUT" "conflicts with an earlier 'system | tailscale-mtu' line"
 
 echo "== without a terminal or sudo only web apps install"
 reset
