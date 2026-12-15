@@ -74,3 +74,9 @@ jobs:
         # Claude.app, hers); no activation chowns an app bundle (App
         # Management blocks it from launchd); its assertions fire.
         run: bash scripts/ci/check-daily-owned-casks.sh
+
+      - name: OllamaProxy (eval-level)
+        # services.rh7.ollamaProxy only on rouven-m5-pro (trial, #169):
+        # loopback listener, admin UI off, no key in the store, port check
+        # in activation, key owned by the primary user.
+        run: bash scripts/ci/check-ollama-proxy.sh
