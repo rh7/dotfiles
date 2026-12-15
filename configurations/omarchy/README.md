@@ -31,7 +31,7 @@ than quietly getting less.
 
 | Profile | For |
 |---------|-----|
-| `base-cli` | every machine, VMs included: Tailscale (the fleet reaches the config service over it), the config-service pin, and the CLI tools from `modules/common.nix` Omarchy does not ship |
+| `base-cli` | every machine, VMs included: Tailscale (the fleet reaches the config service over it) and the CLI tools from `modules/common.nix` Omarchy does not ship |
 | `vm` | an Omarchy guest in UTM/QEMU: Tailscale MTU 1200 (UTM's shared network drops full-size packets) and software Vulkan, so Zed's install does not pull in nvidia-utils. List it before `dev`. |
 | `desktop` | a machine a person sits at: 1Password, browsers, Dropbox (x86_64; rclone on aarch64) |
 | `dev` | Ghostty, Zed, Cursor, Claude desktop, Herdr desktop app, Ollama, Termius (x86_64) |
@@ -70,6 +70,10 @@ a list cannot run arbitrary commands as root):
 | `tailscale-mtu` | 1000–1500 | `/etc/systemd/system/tailscaled.service.d/rh7-mtu.conf` (`TS_DEBUG_MTU`), then restarts tailscaled if it runs |
 
 Like apps, a `system` line is additive: deleting it leaves the setting in place.
+
+The hook runs the machine's local script against `origin/main`'s lists. A
+script from before `system` lines rejects the whole list, so add one to a
+shared profile only after every machine using it has pulled `~/dotfiles`.
 
 - Any app line can be limited to one CPU architecture: `pkg@x86_64`,
   `webapp@aarch64`. Apps with no aarch64 Linux build get a web-app stand-in on

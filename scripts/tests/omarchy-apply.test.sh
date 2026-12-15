@@ -42,7 +42,7 @@ stub omarchy-install-swallow 'echo "installer swallow" >>"$STATE/calls"; echo sw
 # process dies, so omarchy-apply never sees it return.
 stub omarchy-install-killed 'echo "installer killed" >>"$STATE/calls"; echo killed-pkg >>"$STATE/installed"; [ -e "$STATE/fixed" ] || kill -9 "$PPID"'
 stub omarchy-hook-install 'echo "hook-install $1 $(basename "$2")" >>"$STATE/calls"; mkdir -p "$STATE/hooks/$1.d"; cp "$2" "$STATE/hooks/$1.d/"'
-stub systemctl 'echo "systemctl $*" >>"$STATE/calls"'
+stub systemctl 'echo "systemctl $*" >>"$STATE/calls"; [ ! -e "$STATE/fail-$1" ]'
 stub sudo 'case "$1" in -v) exit 0;; -n) [ "${SUDO_OK:-1}" = 1 ];; *) exec "$@";; esac'
 stub notify-send 'echo "notify $*" >>"$STATE/calls"'
 
@@ -349,6 +349,20 @@ for badline in \
   check "exit 2 for: $badline" "$RC" "2"
   check "nothing installed for: $badline" "$(calls)" ""
 done
+reset; touch "$T/state/fail-try-restart"
+run --list "$T/sys.txt" --apply
+check "a failed tailscaled restart fails the line" "$RC" "1"
+run --list "$T/sys.txt"
+has "and stays pending although the file is written" "$OUT" "would install: system  tailscale-mtu"
+rm "$T/state/fail-try-restart"
+run --list "$T/sys.txt" --apply
+check "the retry succeeds" "$RC" "0"
+run --list "$T/sys.txt"
+has "then nothing missing" "$OUT" "0 missing"
+reset; touch "$T/state/fail-is-active"
+run --list "$T/sys.txt" --apply
+check "tailscaled not running: still exits 0" "$RC" "0"
+hasnt "tailscaled not running: not restarted" "$(calls)" "try-restart"
 R4="$T/r4"; rm -rf "$R4"; mkrepo "$R4"
 printf 'system | tailscale-mtu | 1200\n' >"$R4/configurations/omarchy/profiles/base.txt"
 printf 'system | tailscale-mtu | 1280\n' >"$R4/configurations/omarchy/profiles/gui.txt"

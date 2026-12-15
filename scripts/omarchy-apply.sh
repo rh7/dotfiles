@@ -363,8 +363,9 @@ apply_setting() {  # setting value
   rm -f "$tmp"
   [ "$rc" -eq 0 ] || return "$rc"
   if [ "$1" = tailscale-mtu ]; then
-    # try-restart: only if tailscaled runs; it reads the drop-in on its next start.
-    sudo systemctl daemon-reload && sudo systemctl try-restart tailscaled.service
+    # Only if tailscaled runs; otherwise it reads the drop-in on its next start.
+    sudo systemctl daemon-reload || return
+    ! systemctl is-active --quiet tailscaled.service || sudo systemctl try-restart tailscaled.service
   fi
 }
 
@@ -380,7 +381,7 @@ sentinel_present() {  # index — the line's own check, ignoring any pending mar
 }
 present() {  # index
   local i="$1"
-  if [ "${KIND[$i]}" = omarchy ] && [ -e "$(failed_marker "${F1[$i]}")" ]; then return 1; fi
+  if [[ ${KIND[$i]} == omarchy || ${KIND[$i]} == system ]] && [ -e "$(failed_marker "${F1[$i]}")" ]; then return 1; fi
   sentinel_present "$i"
 }
 label() {
@@ -461,13 +462,16 @@ for i in "${missing[@]}"; do
       mkdir -p "$STATE_DIR/failed" && : >"$(failed_marker "${F1[$i]}")"
       read -ra words <<<"${F1[$i]}"; run_installer "${words[@]}" || rc=$? ;;
     webapp) omarchy-webapp-install "${F1[$i]}" "${F2[$i]}" "${F3[$i]}" || rc=$? ;;
-    system) apply_setting "${F1[$i]}" "${F2[$i]}" || rc=$? ;;
+    system)
+      # Same marker: the file can be written and the restart after it fail.
+      mkdir -p "$STATE_DIR/failed" && : >"$(failed_marker "${F1[$i]}")"
+      apply_setting "${F1[$i]}" "${F2[$i]}" || rc=$? ;;
   esac
   # Trust the presence check over the exit code: an installer can exit 0
   # without installing (pacman sometimes does), or launch-and-return. An
   # installer's marker is cleared only after a verified success.
   if [ "$rc" -eq 0 ] && sentinel_present "$i"; then
-    [ "${KIND[$i]}" != omarchy ] || rm -f "$(failed_marker "${F1[$i]}")"
+    [[ ${KIND[$i]} != omarchy && ${KIND[$i]} != system ]] || rm -f "$(failed_marker "${F1[$i]}")"
     done_+=("$(label "$i")")
   else
     failed+=("$(label "$i") (${SRC_OF[$i]}, exit $rc)")

@@ -5,10 +5,6 @@
 
 # Tailscale: the config service is reachable only over the tailnet.
 omarchy | omarchy-install-service-tailscale      | tailscale
-# The config-service pin, as modules/darwin/config-service-pin.nix sets it on
-# the Macs (same value: the Tailscale IP, which a host without MagicDNS can
-# still reach). Without it every audit probes and warns "no config-service pin".
-system  | config-service-pin                     | http://100.100.241.110:3456
 
 pkg     | github-cli
 pkg     | go-yq

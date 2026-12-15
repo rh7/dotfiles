@@ -3,3 +3,9 @@
 profile | base-cli
 profile | vm
 profile | dev
+
+# The config-service pin, same value as modules/darwin/config-service-pin.nix.
+# Belongs in base-cli, but only once every Omarchy machine's ~/dotfiles has
+# pulled a script that knows `system` lines: the post-update hook runs the local
+# script against origin/main's lists, and an older one rejects the whole list.
+system  | config-service-pin | http://100.100.241.110:3456
