@@ -404,9 +404,9 @@ curl -s -X PATCH -H 'content-type: application/json' \
 **Daily audit.** Every `mkMac` host declares it, as `com.rh7.collector-runner`
 daily at 08:17, started through `/usr/local/libexec/rh7-fleet-launcher audit`:
 a home-manager LaunchAgent in the primary user's account
-(`modules/home/profiles/fleet-audit.nix`) — or, on household Macs, a system
-LaunchDaemon that runs it as the primary user whether or not anybody is logged
-in (`services.rh7.fleetAudit.scheduler = "system-daemon"`,
+(`modules/home/profiles/fleet-audit.nix`) — or, on household Macs and the
+headless Studio, a system LaunchDaemon that runs it as the primary user whether
+or not anybody is logged in (`services.rh7.fleetAudit.scheduler = "system-daemon"`,
 `modules/darwin/fleet-audit.nix`). A
 host without either: `./scripts/collector-runner.sh --install` once
 (idempotent; it also removes the legacy unverified short-link `# fleet-audit`
