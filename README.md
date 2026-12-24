@@ -426,6 +426,26 @@ sudo tradeoff it rests on, and the app-naming traps that have bitten this repo
 (there are two unrelated apps called Session, and two different TripMode
 builds).
 
+## OpenCode with the local model fleet
+
+OpenCode is configured to reach the local models (both Sparks, the Mac Studio, the Jetson) through the LiteLLM
+gateway. The config is shared and holds no secret:
+[`configurations/opencode/opencode.json`](configurations/opencode/opencode.json). The only per-machine piece is a
+LiteLLM virtual key in `~/.config/opencode/litellm.key` (mode 600).
+
+- **Nix machines:** home-manager installs the config (`modules/home/profiles/opencode.nix`) and creates an empty key
+  file. Add the key once by running the script below.
+- **Any other machine** (Omarchy, a VM, a borrowed Mac), with Tailscale up:
+
+  ```bash
+  bash <(curl -fsSL https://raw.githubusercontent.com/rh7/dotfiles/main/scripts/opencode-setup.sh)
+  ```
+
+  It installs the config, backs up an existing one, asks for the key without echoing it, and lists the models the key
+  may use. Rerun it with `--new-key` to replace the key.
+
+The gateway is reachable only on the tailnet, so the key is useless off it. Revoke a lost machine's key in LiteLLM.
+
 ## Structure
 
 ```
