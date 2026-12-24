@@ -444,6 +444,11 @@ LiteLLM virtual key in `~/.config/opencode/litellm.key` (mode 600).
   It installs the config (an existing one is backed up and its own settings, such as `"update": "disable"`, are kept), asks for the key without echoing it, and lists the models the key
   may use. Rerun it with `--new-key` to replace the key.
 
+New local models: a key on the gateway's `local-all` group reaches new local models automatically. Rerun the script to
+make them show up in OpenCode. It adds any model the key can see that the shared config does not list to
+`~/.config/opencode/opencode.jsonc`, a file OpenCode merges with the shared config. The script writes that file only when
+it is missing or was written by the script, so it works under home-manager too.
+
 The gateway is reachable only on the tailnet, so the key is useless off it. Revoke a lost machine's key in LiteLLM.
 
 ## Structure
