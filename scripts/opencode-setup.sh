@@ -81,5 +81,46 @@ case "$code" in
 esac
 rm -f "$out"
 
+# 4. New models: the key may reach models the shared config does not list yet
+#    (a key on an access group gets new members automatically). Add those to
+#    a separate file OpenCode merges, opencode.jsonc, so the shared config
+#    (read-only under home-manager) stays as it is. That file is only written
+#    when it is missing or was written by this script.
+EXTRA="$DIR/opencode.jsonc"
+MARK="// written by rh7/dotfiles scripts/opencode-setup.sh; rerun it to refresh"
+if [ "$code" = 200 ] && command -v python3 >/dev/null; then
+  if [ -e "$EXTRA" ] && [ "$(head -1 "$EXTRA")" != "$MARK" ]; then
+    echo "new models: $EXTRA exists and is not from this script; left alone"
+  else
+    info=$(mktemp)
+    curl -s -m 10 -o "$info" -H "Authorization: Bearer $(cat "$KEY")" "${base%/v1}/v1/model/info" || true
+    curl -s -m 10 -o "$info.models" -H "Authorization: Bearer $(cat "$KEY")" "$base/models" || true
+    python3 - "$CFG" "$info.models" "$info" "$EXTRA" "$MARK" <<'PY' || echo "new models: check skipped" >&2
+import json, sys
+cfg_p, models_p, info_p, extra_p, mark = sys.argv[1:6]
+listed = set(json.load(open(cfg_p))["provider"]["litellm"]["models"])
+ids = [m["id"] for m in json.load(open(models_p)).get("data", [])]
+try:
+    info = {d["model_name"]: d.get("model_info") or {} for d in json.load(open(info_p)).get("data", [])}
+except (ValueError, KeyError, TypeError):
+    info = {}
+extra = {}
+for i in sorted(set(ids) - listed):
+    mi = info.get(i, {})
+    entry = {"name": i + " (found on the gateway)", "tool_call": True,
+             "limit": {"context": int(mi.get("max_input_tokens") or 32768),
+                       "output": int(mi.get("max_output_tokens") or 8192)}}
+    if mi.get("supports_vision"):
+        entry["modalities"] = {"input": ["text", "image"], "output": ["text"]}
+    extra[i] = entry
+body = {"provider": {"litellm": {"models": extra}}}
+with open(extra_p, "w") as fh:
+    fh.write(mark + "\n" + json.dumps(body, indent=2) + "\n")
+print("new models: " + (", ".join(extra) if extra else "none beyond the shared config"))
+PY
+    rm -f "$info" "$info.models"
+  fi
+fi
+
 command -v opencode >/dev/null || echo "opencode not installed: brew install opencode, or npm i -g opencode-ai"
 echo "done: run 'opencode' (default model litellm/spark-flashnext-think)"
