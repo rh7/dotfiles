@@ -297,8 +297,19 @@ esac
 
 # ── Interactive menu ────────────────────────────────────────────────────
 if [[ "$MODE" == "interactive" ]]; then
-  # When piped via curl, read from /dev/tty for interactive input
-  exec 3</dev/tty 2>/dev/null || exec 3<&0
+  # When piped via curl, read from /dev/tty for interactive input. The group
+  # matters: redirections apply left to right, so `exec 3</dev/tty 2>/dev/null`
+  # reports the failed open before stderr is silenced (#112).
+  if ! { exec 3</dev/tty; } 2>/dev/null; then
+    # No controlling terminal. Stdin will do only if it is itself a terminal;
+    # otherwise nobody can answer the menu, so say what to run instead.
+    if [[ ! -t 0 ]]; then
+      err "No terminal — the interactive menu needs one."
+      err "Use: --run (upload) | --local (no upload) | --save | --install | --uninstall | --checklist"
+      exit 2
+    fi
+    exec 3<&0
+  fi
 
   echo ""
   echo -e "${BOLD}${CYAN}┌──────────────────────────────────────────┐${NC}"
