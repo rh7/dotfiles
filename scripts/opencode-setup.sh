@@ -23,8 +23,34 @@ else
   if [ -e "$CFG" ] && ! cmp -s "$tmp" "$CFG"; then
     cp "$CFG" "$CFG.bak-$(date +%Y%m%d%H%M%S)"
     echo "config: old one backed up next to it"
+    # Keep this machine's own settings (e.g. "update": "disable", other
+    # providers); the fleet provider, default models and schema come from the
+    # shared config. Without python3, the shared config replaces the file.
+    if command -v python3 >/dev/null && python3 - "$CFG" "$tmp" <<'PY'
+import json, sys
+old_p, new_p = sys.argv[1], sys.argv[2]
+try:
+    old = json.load(open(old_p))
+except ValueError:
+    sys.exit(1)
+new = json.load(open(new_p))
+merged = dict(old) if isinstance(old, dict) else {}
+for k in ("$schema", "model", "small_model"):
+    merged[k] = new[k]
+prov = dict(merged.get("provider") or {})
+prov.update(new["provider"])
+merged["provider"] = prov
+json.dump(merged, open(new_p, "w"), indent=2)
+open(new_p, "a").write("\n")
+PY
+    then
+      echo "config: kept this machine's own settings, added the fleet provider"
+    else
+      echo "config: could not merge (no python3 or unreadable old file); replaced it, see the backup" >&2
+    fi
   fi
   mv "$tmp" "$CFG"
+  chmod 644 "$CFG"
   echo "config: $CFG"
 fi
 

@@ -14,7 +14,6 @@
         "spark-flashnext-think": {
           "name": "Spark Flash-Next 125B (thinking)",
           "tool_call": true,
-          "reasoning": true,
           "modalities": { "input": ["text", "image"], "output": ["text"] },
           "limit": { "context": 240000, "output": 32768 }
         },
@@ -27,7 +26,6 @@
         "studio-qwen4-think": {
           "name": "Studio Qwen4 35B (thinking)",
           "tool_call": true,
-          "reasoning": true,
           "modalities": { "input": ["text", "image"], "output": ["text"] },
           "limit": { "context": 120000, "output": 16384 }
         },

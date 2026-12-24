@@ -441,7 +441,7 @@ LiteLLM virtual key in `~/.config/opencode/litellm.key` (mode 600).
   bash <(curl -fsSL https://raw.githubusercontent.com/rh7/dotfiles/main/scripts/opencode-setup.sh)
   ```
 
-  It installs the config, backs up an existing one, asks for the key without echoing it, and lists the models the key
+  It installs the config (an existing one is backed up and its own settings, such as `"update": "disable"`, are kept), asks for the key without echoing it, and lists the models the key
   may use. Rerun it with `--new-key` to replace the key.
 
 The gateway is reachable only on the tailnet, so the key is useless off it. Revoke a lost machine's key in LiteLLM.
