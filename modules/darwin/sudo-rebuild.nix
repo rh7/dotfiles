@@ -37,6 +37,14 @@
   # 2nd..Nth prompt, never the 1st. Scheduled updates need a design that
   # avoids root entirely; do NOT reach for NOPASSWD here to paper over that.
   #
+  # "A human authenticated" is not "a human authenticated THIS": the global
+  # window also opens on any unrelated sudo, and an agent in the owner's shell
+  # used one to run `rebuild.sh --yes` with nobody at the prompt
+  # (rh7/dotfiles#110). So rebuild.sh revokes any earlier timestamp before its
+  # own authentication, and refuses --yes without a terminal on stdin unless
+  # --unattended is given. Neither helps other commands: until the window
+  # lapses, a process running as this user can still call sudo directly.
+  #
   # `timestamp_timeout` is deliberately left at the macOS default of 5 minutes.
   # The keep-alive refreshes within that window, so a longer timeout would only
   # widen the exposure after the run ends without making the run smoother.

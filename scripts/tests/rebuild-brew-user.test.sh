@@ -302,8 +302,8 @@ echo ""
 echo "homebrew_plan — cross-user"
 run_case 'setup_brew_user >/dev/null; homebrew_plan; echo "ADOPT=$ADOPT_CASKS AUTH=$SUDO_AUTHENTICATED"'
 check "plan: rc 0" "$(cat "$W/rc")" 0
-first_sudo=$(grep -n '^sudo' "$W/log" | head -1)
-[[ "$first_sudo" == *"sudo -n true"* || "$first_sudo" == *"sudo -v"* ]] \
+first_sudo=$(grep '^sudo' "$W/log" | head -2 | tr '\n' ';')
+[[ "$first_sudo" == "sudo -k;sudo -n true"* || "$first_sudo" == "sudo -k;sudo -v"* ]] \
   && good "plan: authenticates before the first brew command" || bad "plan: authenticates first" "$(cat "$W/log")"
 check "plan: no brew command runs as the invoker" "$(direct_brew)" 0
 [[ "$(as_kassie)" -ge 4 ]] && good "plan: update/outdated/list/info all run as kassie ($(as_kassie))" \

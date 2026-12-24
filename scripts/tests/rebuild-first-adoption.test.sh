@@ -257,8 +257,8 @@ has "accept: shows the owner and the offending-path count" "path(s) under $PFX b
 has "accept: explains the consequence for other accounts" "sudo -u kassie brew …"
 logged "accept: chown as root inside the authentication" "sudo -n chown -R kassie:admin $PFX"
 has "accept: brew then runs as kassie" "AS=true AUTH=true"
-first_sudo=$(grep -n '^sudo' "$W/log" | head -1)
-[[ "$first_sudo" == *"sudo -n true"* || "$first_sudo" == *"sudo -v"* ]] \
+first_sudo=$(grep '^sudo' "$W/log" | head -2 | tr '\n' ';')
+[[ "$first_sudo" == "sudo -k;sudo -n true"* || "$first_sudo" == "sudo -k;sudo -v"* ]] \
   && good "accept: authenticates before the chown" || bad "accept: authenticates before the chown" "$(cat "$W/log")"
 
 fixture "$STOCK_BASHRC" "$STOCK_ZSHRC"; features_on; answer n
@@ -289,8 +289,8 @@ logged "brew user = you: prefix chowned to you" "sudo -n chown -R $ME:admin $PFX
 logged "brew user = you: Zen.app chowned to you" "sudo -n chown -R $ME $W/Applications/Zen.app"
 logged "brew user = you: Firefox.app chowned to you" "sudo -n chown -R $ME $W/Applications/Firefox.app"
 has "brew user = you: then brew runs directly, inside the one authentication" "AS=false AUTH=true"
-first_sudo=$(grep -n '^sudo' "$W/log" | head -1)
-[[ "$first_sudo" == *"sudo -n true"* || "$first_sudo" == *"sudo -v"* ]] \
+first_sudo=$(grep '^sudo' "$W/log" | head -2 | tr '\n' ';')
+[[ "$first_sudo" == "sudo -k;sudo -n true"* || "$first_sudo" == "sudo -k;sudo -v"* ]] \
   && good "brew user = you: authenticates before the chown" || bad "brew user = you: authenticates before the chown" "$(cat "$W/log")"
 rm -rf "$W/Applications" "$PFX/Caskroom"
 

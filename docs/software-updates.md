@@ -23,7 +23,8 @@ never touched by design.
 ./scripts/rebuild.sh --no-upgrade          # install/switch only; upgrade nothing
 ./scripts/rebuild.sh --plan-only           # what would change; no build, no root
 ./scripts/rebuild.sh --build-only          # validate the config compiles
-./scripts/rebuild.sh --yes                 # skip the confirm prompt
+./scripts/rebuild.sh --yes                 # skip the confirm prompt (needs a terminal)
+./scripts/rebuild.sh --yes --unattended    # ...without a terminal; still authenticates
 ./scripts/rebuild.sh --yes --upgrade-mas   # ...and still do App Store upgrades
 ./scripts/weekly-update.sh --dry-run       # what the Monday job would do
 nup                                        # update flake inputs (own PR + review)
@@ -73,7 +74,12 @@ meant each one authenticated separately.
 `modules/darwin/sudo-rebuild.nix` sets `timestamp_type=global` scoped to
 `homebrew.user`, so one authentication covers brew's children too. `rebuild.sh`
 authenticates once **after** printing the plan, refreshes the timestamp for the
-duration of the run, and revokes it with `sudo -k` on exit.
+duration of the run, and revokes it with `sudo -k` on exit. (When Homebrew
+belongs to another account, it authenticates before the drift audit instead.)
+
+It never reuses an earlier authentication: it runs `sudo -k` first, so a tap you
+gave to an unrelated command minutes ago cannot authorise an activation. Expect
+one prompt per rebuild even if you just used `sudo`.
 
 **The tradeoff, stated plainly:** while that window is open, any process running
 as you can call `sudo` without a prompt — including third-party formula and cask
@@ -86,6 +92,22 @@ the `workstation-mac` role; `personal-mac` hosts are unaffected.
 `Defaults` and `timestamp_timeout` are left at macOS's 5-minute default — the
 keep-alive refreshes inside it, so a longer timeout would only widen exposure
 after the run ends.
+
+## Running without a terminal
+
+A run that activates checks this first, before the build, and exits `2` if it
+fails:
+
+- **Without `--yes`** it needs a controlling terminal, to read the confirmation.
+- **With `--yes`** it needs a terminal on stdin. A script, an agent's shell or
+  `ssh host rebuild.sh --yes` has none; use `ssh -t`, or opt in with
+  `--unattended` (or `DOTFILES_UNATTENDED=1`).
+
+`--unattended` does not imply `--yes` and does not authenticate: `sudo` still
+asks for that run. The check is an opt-in against running this by accident, not a
+security boundary — a caller can pass the flag or allocate a terminal. The fresh
+authentication is what an unattended caller cannot supply. `--plan-only` and
+`--build-only` activate nothing and need no terminal.
 
 ## Why each thing lives where it does
 
