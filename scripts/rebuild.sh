@@ -3,7 +3,8 @@
 #
 # Usage:
 #   rebuild.sh              # interactive: build → diff → confirm → switch
-#   rebuild.sh --yes        # auto-confirm (still needs you to authenticate)
+#   rebuild.sh --yes        # auto-confirm (still needs you, at a terminal, to authenticate)
+#   rebuild.sh --yes --unattended  # ...without a terminal: a deliberate opt-in
 #   rebuild.sh --build-only # just build, don't switch
 #   rebuild.sh --upgrade=all  # upgrade every declared outdated package
 #   rebuild.sh --no-upgrade   # install/switch only, upgrade nothing
@@ -32,6 +33,9 @@ unset RH7_REBUILD_REEXECED
 DOTFILES_DIR="${DOTFILES_DIR:-$HOME/dotfiles}"
 HOSTNAME=$(hostname -s)
 AUTO_CONFIRM=false
+# Allows --yes without a terminal on stdin (see require_human_or_override).
+UNATTENDED=false
+if [[ "${DOTFILES_UNATTENDED:-}" == 1 ]]; then UNATTENDED=true; fi
 BUILD_ONLY=false
 PLAN_ONLY=false
 FORCE_MAS=false
@@ -120,6 +124,7 @@ trap 'exit 129' HUP
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --yes|-y)        AUTO_CONFIRM=true; shift ;;
+    --unattended)    UNATTENDED=true; shift ;;
     --build-only)    BUILD_ONLY=true; shift ;;
     --plan-only)     PLAN_ONLY=true; shift ;;
     --upgrade-mas)   FORCE_MAS=true; shift ;;
@@ -130,13 +135,18 @@ while [[ $# -gt 0 ]]; do
     --force)         FORCE=true; shift ;;
     --flake)         FLAKE_REF="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: rebuild.sh [--yes] [--upgrade=critical|all|none] [--build-only|--plan-only] [--allow-unmerged] [--force] [--flake REF]"
+      echo "Usage: rebuild.sh [--yes [--unattended]] [--upgrade=critical|all|none] [--build-only|--plan-only] [--allow-unmerged] [--force] [--flake REF]"
       echo ""
       echo "  --yes, -y      Auto-confirm (skip interactive approval). Skips"
       echo "                 App Store upgrades unless --upgrade-mas is given,"
       echo "                 since those must not run unattended. It does NOT"
       echo "                 answer the first-adoption fix questions (flakes,"
       echo "                 Homebrew owner, /etc files): those stop the run."
+      echo "                 Refused when stdin is not a terminal, unless"
+      echo "                 --unattended is given too."
+      echo "  --unattended   Allow --yes without a terminal (or set"
+      echo "                 DOTFILES_UNATTENDED=1). Does not imply --yes, and does"
+      echo "                 not authenticate: sudo still asks for this run."
       echo "  --upgrade-mas  Upgrade declared App Store apps even with --yes."
       echo "                 Only pass this when you are at the machine."
       echo "  --upgrade=MODE Which declared outdated packages to upgrade:"
@@ -182,6 +192,35 @@ if $BUILD_ONLY && $PLAN_ONLY; then
   err "--build-only and --plan-only are mutually exclusive"
   exit 1
 fi
+
+# ── A human, or an explicit override — before any work ──
+# One guard for two failures, both only possible on a run that activates:
+#   - without --yes the confirmation is read from /dev/tty. With no controlling
+#     terminal that used to surface only at the prompt, as a raw bash error,
+#     after the whole audit + build + plan (rh7/dotfiles#111).
+#   - with --yes nothing asked at all, so an agent or script in the owner's
+#     shell could activate the system by itself (rh7/dotfiles#110). It now
+#     needs a terminal on stdin, or a deliberate --unattended.
+# This is an opt-in, not a security boundary: a caller can allocate a pty or
+# pass the flag. What such a caller cannot do is reuse an earlier
+# authentication — see authenticate_once.
+require_human_or_override() {
+  if $BUILD_ONLY || $PLAN_ONLY; then return 0; fi
+  if $AUTO_CONFIRM; then
+    if $UNATTENDED || [[ -t 0 ]]; then return 0; fi
+    err "--yes needs a terminal on stdin: it skips the confirmation, so a human must be present."
+    err "Run it from a terminal. For a deliberate scripted run, add --unattended (or set"
+    err "DOTFILES_UNATTENDED=1); sudo still has to be authenticated for that run."
+  else
+    if { : </dev/tty; } 2>/dev/null; then return 0; fi
+    err "No controlling terminal — the activation prompt could not be read."
+    err "Run from a terminal, or preview with --plan-only / --build-only."
+    err "For a deliberate scripted run: --yes --unattended (see docs/software-updates.md)."
+  fi
+  err "Nothing was built or changed."
+  exit 2
+}
+require_human_or_override
 
 # A fragmentless --flake (`path`, `path#`) means this host. Pinned once, here,
 # so the Homebrew plan's evaluations and the build/switch target the same
@@ -841,6 +880,12 @@ require_applications_writable() {
 # see modules/darwin/sudo-rebuild.nix. Without that module this still works,
 # it just may not suppress every downstream prompt.
 #
+# It never reuses a timestamp from before this run: with timestamp_type=global
+# a tap given minutes ago to an unrelated command would otherwise authorise
+# this activation too (rh7/dotfiles#110). `sudo -k` first, so the tap this run
+# gets is one it asked for. After that, `sudo -n true` can only succeed where
+# sudo needs no authentication at all (NOPASSWD).
+#
 # Idempotent: the second call (Step 5b after a cross-user plan) is a no-op.
 # <hint> is printed after a failed or cancelled authentication.
 SUDO_AUTHENTICATED=false
@@ -854,8 +899,13 @@ authenticate_once() {
   # sudo ever succeeds, the worst case is a `sudo -k` that revokes nothing (or
   # costs one extra prompt).
   SUDO_TOUCHED=true
+  if ! sudo -k; then
+    err "Could not revoke the existing sudo timestamp (sudo -k) — nothing was applied."
+    if [[ -n "$hint" ]]; then err "$hint"; fi
+    exit 1
+  fi
   if sudo -n true 2>/dev/null; then
-    info "sudo already authenticated — no prompt needed"
+    info "sudo needs no authentication for this account — no prompt needed"
   else
     info "Authenticating once for the entire rebuild (Touch ID)..."
     if ! sudo -v; then
@@ -1849,7 +1899,9 @@ if [[ "$OS" == "Darwin" && -x "$DOTFILES_DIR/scripts/audit-config-drift.sh" ]]; 
         echo ""
         warn "$risky manual change(s) above would be overwritten by 'switch'."
         warn "Fold them into the flake first if you want to keep them."
-        if ! $AUTO_CONFIRM; then
+        if ${BUILD_ONLY:-false}; then
+          info "--build-only activates nothing — continuing."
+        elif ! $AUTO_CONFIRM; then
           echo -en "${BOLD}  Continue with rebuild anyway? [y/N] ${NC}"
           read -r drift_confirm < /dev/tty
           if [[ "$drift_confirm" != "y" && "$drift_confirm" != "Y" ]]; then

@@ -136,6 +136,11 @@ check "risky drift under --yes proceeds without a tty read" "$(rc_of "$out")" "0
 check_contains "risky drift is still warned about" "$out" \
   "3 manual change(s) above would be overwritten"
 
+# --build-only runs without a terminal, so it must not ask (rh7/dotfiles#111).
+out=$(BLOCK_PRE="BUILD_ONLY=true" run_block Darwin 1 "DRIFT_RESULT: risky=3 benign=0 informational=0" false)
+check "risky drift under --build-only proceeds without a tty read" "$(rc_of "$out")" "0"
+check_contains "and says why it does not ask" "$out" "--build-only activates nothing"
+
 echo ""
 echo "drift audit — macOS-only work is skipped off macOS"
 

@@ -187,7 +187,8 @@ grep -q "brew_prefix() { echo \"$PFX\"; }" "$W/rebuild.sh" \
 
 echo "cross-user full run (nix build fallback)"
 setup a "$W/rebuild.sh"
-run a --yes --upgrade=none
+# --unattended: run() gives it no terminal on stdin (see rebuild-human-present.test.sh).
+run a --yes --unattended --upgrade=none
 E="$W/a/events"
 check "exit 0" "$(cat "$W/a/rc")" 0
 [[ "$(cat "$W/a/rc")" == 0 ]] || { echo "----- output -----"; cat "$W/a/out"; echo "----- events -----"; cat "$E"; }
@@ -226,7 +227,7 @@ g -C "$W/b/dot" commit -qam old && g -C "$W/b/dot" push -q origin HEAD:main
 cp "$W/rebuild.sh" "$W/b/dot/scripts/rebuild.sh"
 g -C "$W/b/dot" commit -qam new && g -C "$W/b/dot" push -q origin HEAD:main
 g -C "$W/b/dot" reset -q --hard HEAD~1
-run b --yes --upgrade=none
+run b --yes --unattended --upgrade=none
 E="$W/b/events"
 check "exit 0" "$(cat "$W/b/rc")" 0
 grep -q 'restarting the updated version' "$W/b/out" && good "re-executed after the sync" \
