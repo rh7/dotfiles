@@ -1,0 +1,66 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "litellm/spark-flashnext-think",
+  "small_model": "litellm/studio-fast-local",
+  "provider": {
+    "litellm": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Local fleet (LiteLLM)",
+      "options": {
+        "baseURL": "https://contabo-vps-rh7lab-1.tailf1fd0.ts.net:4000/v1",
+        "apiKey": "{file:~/.config/opencode/litellm.key}"
+      },
+      "models": {
+        "spark-flashnext-think": {
+          "name": "Spark Flash-Next 125B (thinking)",
+          "tool_call": true,
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 240000, "output": 32768 }
+        },
+        "spark-flashnext": {
+          "name": "Spark Flash-Next 125B (fast, no thinking)",
+          "tool_call": true,
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 240000, "output": 32768 }
+        },
+        "studio-qwen4-think": {
+          "name": "Studio Qwen4 35B (thinking)",
+          "tool_call": true,
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 120000, "output": 16384 }
+        },
+        "studio-qwen4": {
+          "name": "Studio Qwen4 35B",
+          "tool_call": true,
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 120000, "output": 16384 }
+        },
+        "studio-coder": {
+          "name": "Studio Coder (Ornith 35B)",
+          "tool_call": true,
+          "limit": { "context": 131072, "output": 16384 }
+        },
+        "studio-agentic": {
+          "name": "Studio Agentic (Ornith 35B)",
+          "tool_call": true,
+          "limit": { "context": 131072, "output": 16384 }
+        },
+        "studio-fast-local": {
+          "name": "Studio Fast (Ornith 35B, no thinking)",
+          "tool_call": true,
+          "limit": { "context": 131072, "output": 16384 }
+        },
+        "studio-vision": {
+          "name": "Studio Vision (Gemma 4 12B)",
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 32768, "output": 8192 }
+        },
+        "jetson-fast": {
+          "name": "Jetson Lightning 30B (fast)",
+          "tool_call": true,
+          "limit": { "context": 32768, "output": 8192 }
+        }
+      }
+    }
+  }
+}
