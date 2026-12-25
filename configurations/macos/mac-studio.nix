@@ -1,4 +1,10 @@
-{ pkgs, ... }:
+{ config, lib, pkgs, ... }:
+
+let
+  primaryUser = config.system.primaryUser;
+  primaryHome = "/Users/${primaryUser}";
+  auditLabel = "com.rh7.collector-runner";
+in
 
 {
   # ── Mac Studio overrides ─────────────────────────────────────────────────
@@ -17,6 +23,71 @@
     pkgs.lima
   ];
 
+  # ── Headless fleet audit (rh7/dotfiles#167) ────────────────────────────────────
+  # Run without a GUI login. The shared fleet-audit module owns the daemon;
+  # these are Studio-only environment, cwd and log-path requirements.
+  services.rh7.fleetAudit.scheduler = "system-daemon";
+  # Verify the loaded daemon and privately preserve the working agent before
+  # Home Manager may clean up a matching old generation. A divergent agent is
+  # left live for the attended cutover, so activation cannot remove both jobs.
+  services.rh7.fleetAudit.preserveUserAgentForCutover = true;
+  launchd.daemons.fleet-audit.serviceConfig = {
+    EnvironmentVariables = {
+      HOME = primaryHome;
+      USER = primaryUser;
+      LOGNAME = primaryUser;
+      PATH = "/etc/profiles/per-user/${primaryUser}/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+    };
+    WorkingDirectory = primaryHome;
+    StandardOutPath = lib.mkForce "${primaryHome}/Library/Logs/${auditLabel}.out.log";
+    StandardErrorPath = lib.mkForce "${primaryHome}/Library/Logs/${auditLabel}.err.log";
+  };
+
+  # ── Studio-only Homebrew boundary ────────────────────────────────────────
+  # fleet-member-mac keeps homebrew.enable=false and cleanup remains "none",
+  # so `darwin-rebuild switch` installs or removes no casks. This forced list
+  # is inventory for drift checks and prevents shared profiles from restoring
+  # the 1Password GUI or Dropbox on the Studio. Keep `op` for config-service.
+  # Chrome stays until its agent-browser audit; GPG Suite stays until the D3
+  # gpg-use audit. Removing either later is a one-line, per-host change here.
+  homebrew.casks = lib.mkForce [
+    "1password-cli"
+    "google-chrome"
+    "gpg-suite-no-mail"
+  ];
+
+  assertions = [
+    {
+      assertion = !config.homebrew.enable;
+      message = "The Mac Studio must not run Homebrew activation; mac-studio-services owns its imperative apps and services.";
+    }
+    {
+      assertion = config.homebrew.onActivation.cleanup == "none";
+      message = "The Mac Studio requires Homebrew cleanup=none so a nix switch cannot surprise-uninstall imperative packages.";
+    }
+    {
+      assertion = lib.all
+        (cask: !lib.elem cask (map (c: c.name) config.homebrew.casks))
+        [ "1password" "dropbox" ];
+      message = "The Mac Studio must not declare the 1Password GUI or Dropbox casks.";
+    }
+    {
+      assertion = !lib.elem "1password-cli" config.dotfiles.homebrew.retiredCasks;
+      message = "The Mac Studio must keep 1password-cli (`op`) for config-service.";
+    }
+  ];
+
+  # The shared macOS zsh block exports the 1Password SSH-agent socket. Replace
+  # that small init block on this host: the Studio keeps zoxide and Homebrew on
+  # PATH but never advertises a GUI-vault-backed SSH_AUTH_SOCK.
+  home-manager.users.${primaryUser}.programs.zsh.initContent = lib.mkForce ''
+    # zoxide init
+    eval "$(zoxide init zsh)"
+
+    # Homebrew (Apple Silicon)
+    eval "$(/opt/homebrew/bin/brew shellenv)"
+  '';
+
   # ── Power: an always-on server (rh7/mac-studio-services#913, #920) ────────
   # Declares what the Studio already runs (pmset -g, 2026-11-15): never sleeps,
   # disks never sleep, comes back by itself after a power cut and answers
@@ -26,17 +97,22 @@
   # Display sleep is left as set by hand.
   #
   # Native nix-darwin options (systemsetup, as root, during activation):
-  power.sleep.computer = "never";             # pmset sleep 0
-  power.sleep.harddisk = "never";             # pmset disksleep 0
-  power.restartAfterPowerFailure = true;      # pmset autorestart 1
-  networking.wakeOnLan.enable = true;         # pmset womp 1 (systemsetup -setWakeOnNetworkAccess)
+  power.sleep.computer = "never"; # pmset sleep 0
+  power.sleep.harddisk = "never"; # pmset disksleep 0
+  power.restartAfterPowerFailure = true; # pmset autorestart 1
+  networking.wakeOnLan.enable = true; # pmset womp 1 (systemsetup -setWakeOnNetworkAccess)
 
   # No nix-darwin option for Power Nap: pmset, for every power source (-a).
-  # It is 1 on the Studio today; re-asserting it is a no-op. A failure warns
-  # instead of aborting the rest of activation.
+  # Disable it as declarative server policy even though sleep=0 makes it inert,
+  # and keep the host-baseline power check free of avoidable drift. A failure
+  # warns instead of aborting the rest of activation.
   system.activationScripts.postActivation.text = ''
-    if ! /usr/bin/pmset -a powernap 1; then
-      echo "warning: pmset could not set powernap=1 (Power Nap)" >&2
+    # nix-darwin copies read-only store plists as 0444. launchd accepts that,
+    # then this helper validates the loaded job and enforces the owner contract.
+    ${pkgs.bash}/bin/bash ${../../scripts/mac-studio-fleet-audit-cutover.sh} normalize
+
+    if ! /usr/bin/pmset -a powernap 0; then
+      echo "warning: pmset could not set powernap=0 (Power Nap)" >&2
     fi
 
     # ── FileVault (rh7/mac-studio-services#913): required ON, checked here ──
