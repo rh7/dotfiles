@@ -424,6 +424,22 @@ PLIST
   info "→ $audit_cmd"
 }
 
+# read_crontab — sets CRONTAB_TEXT. Returns 0 when the crontab was read (an
+# absent crontab reads as empty) and 1 when it could NOT be read, with the error
+# in CRONTAB_ERR. Rewriting an unreadable crontab would drop every line in it.
+# Same function as in collector-runner.sh: both scripts ship as single files, so
+# neither can source the other.
+CRONTAB_TEXT=""; CRONTAB_ERR=""
+read_crontab() {
+  local errf rc=0
+  errf="$(mktemp)"
+  CRONTAB_TEXT="$(crontab -l 2>"$errf")" || rc=$?
+  CRONTAB_ERR="$(head -c 300 "$errf")"; rm -f "$errf"
+  [ "$rc" -eq 0 ] && return 0
+  case "$CRONTAB_ERR" in *"no crontab"*) CRONTAB_TEXT=""; return 0 ;; esac
+  return 1
+}
+
 install_crontab() {
   local audit_cmd cron_min cron_line existing new_crontab
   if ! command -v crontab >/dev/null 2>&1; then
@@ -434,12 +450,13 @@ install_crontab() {
   audit_cmd="$(build_audit_cmd)"
   cron_min=$(( RANDOM % 30 ))
   cron_line="${cron_min} 8 * * * ${audit_cmd} ${CRON_TAG}"
-  # Read the existing crontab, stripping any prior fleet entries. On a fresh box
-  # `crontab -l` is empty, so the `grep -v` filters find no match and exit 1;
-  # under `set -euo pipefail` that used to abort the whole script HERE — before
-  # the new line was ever written — so the schedule silently never installed.
-  # `|| true` neutralizes the empty-input exit; the assignment always succeeds.
-  existing="$(crontab -l 2>/dev/null | grep -v "$CRON_TAG" | grep -v "$OLD_CRON_TAG" || true)"
+  if ! read_crontab; then
+    err "Refusing to rewrite an unreadable crontab (${CRONTAB_ERR:-unknown error}) — daily audit NOT scheduled."
+    return 1
+  fi
+  # Strip any prior fleet entries. `|| true`: with nothing left to keep, `grep -v`
+  # exits 1, which under `set -euo pipefail` would abort before anything is written.
+  existing="$(printf '%s\n' "$CRONTAB_TEXT" | grep -v "$CRON_TAG" | grep -v "$OLD_CRON_TAG" || true)"
   if [[ -n "$existing" ]]; then
     new_crontab="${existing}"$'\n'"${cron_line}"
   else
@@ -472,8 +489,24 @@ uninstall_schedule() {
       info "No audit LaunchAgent installed"
     fi
   else
-    crontab -l 2>/dev/null | grep -v "$CRON_TAG" | grep -v "$OLD_CRON_TAG" | crontab -
-    ok "Removed audit cron job"
+    if ! command -v crontab >/dev/null 2>&1; then
+      info "No audit cron job installed"
+      return 0
+    fi
+    if ! read_crontab; then
+      err "Refusing to rewrite an unreadable crontab (${CRONTAB_ERR:-unknown error}) — any audit cron job is still scheduled."
+      return 1
+    fi
+    local kept
+    kept="$(printf '%s\n' "$CRONTAB_TEXT" | grep -v "$CRON_TAG" | grep -v "$OLD_CRON_TAG" || true)"
+    if [[ "$kept" == "$CRONTAB_TEXT" ]]; then
+      info "No audit cron job installed"
+    elif { [[ -z "$kept" ]] || printf '%s\n' "$kept"; } | crontab -; then
+      ok "Removed audit cron job"
+    else
+      err "Failed to write crontab — the audit cron job is still scheduled."
+      return 1
+    fi
   fi
 }
 
@@ -1031,30 +1064,6 @@ print(json.dumps(svcs))
   echo "{\"brew_services\": $brew_services, \"launchd\": $launchd}"
 }
 
-collect_git_config() {
-  python3 -c "
-import subprocess, json, os
-# Skip if git is just the macOS shim (triggers Xcode install dialog)
-if not os.path.exists('/Library/Developer/CommandLineTools/usr/bin/git'):
-    git_path = '/usr/bin/git'
-    # Check if a real git exists elsewhere in PATH
-    import shutil
-    found = shutil.which('git')
-    if not found or found == '/usr/bin/git':
-        print('{}')
-        exit(0)
-try:
-    r = subprocess.run(['git', 'config', '--global', '--list'], capture_output=True, text=True, timeout=5)
-    config = {}
-    for line in r.stdout.strip().split('\n'):
-        if '=' in line:
-            k, v = line.split('=', 1)
-            config[k] = v
-    print(json.dumps(config))
-except: print('{}')
-"
-}
-
 collect_ssh_keys() {
   # SSH public keys with fingerprints (#67): {name, type, bits, SHA256
   # fingerprint, comment}. Fingerprints let the same key be matched across
@@ -1594,9 +1603,15 @@ print(json.dumps(result))
 " 2>/dev/null || echo '{"installed": true, "error": "collection failed"}'
 }
 
+# Cron lines carry tokens in arguments and KEY=value lines, so only the schedule
+# and the command name of each job leave the device (rh7/dotfiles#176).
+# Exception: config-service recognises the three fleet audit jobs from this text
+# (rh-device-management services/config-service/src/audit-coverage.ts,
+# classifyAuditMechanism), so each of those is sent as a fixed marker line that
+# the check still matches. Keep the two in step.
 collect_crontabs() {
-  python3 -c "
-import subprocess, json, os
+  python3 - <<'PY' 2>/dev/null || echo '{}'
+import subprocess, json, os, re
 
 def run(cmd):
     try:
@@ -1604,23 +1619,62 @@ def run(cmd):
         return r.stdout.strip()
     except: return ''
 
+SCHEDULE_FIELD = re.compile(
+    r'(?:[0-9*,/~-]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)+', re.I)
+SCHEDULE_NAME = re.compile(r'@(?:reboot|yearly|annually|monthly|weekly|daily|midnight|hourly)', re.I)
+ENV_LINE = re.compile(r'''(?:[A-Za-z_]\w*|"[^"]*"|'[^']*')\s*=''')
+# A simple KEY=value prefix on a command. Anything harder to parse (nested
+# quotes, command substitution) is left in place, so the name check rejects it.
+ENV_PREFIX = re.compile(r'''[A-Za-z_]\w*=(?:'[^']*'|"[^"\\`$]*"|[^\s'"\\`$;&|<>()]*)\s+''')
+COMMAND_NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.+-]*')
+
+def command_name(command):
+    while True:
+        m = ENV_PREFIX.match(command)
+        if not m: break
+        command = command[m.end():]
+    first = command.split(None, 1)[0] if command else ''
+    name = first.rsplit('/', 1)[-1]
+    return name if COMMAND_NAME.fullmatch(name) else '(command withheld)'
+
+def trim(line, has_user_field):
+    # One crontab line -> what may be uploaded, or None when it is not a job.
+    line = line.strip()
+    if not line or line.startswith('#') or ENV_LINE.match(line): return None
+    schedule, command = '(schedule withheld)', ''
+    if line.startswith('@'):
+        parts = line.split(None, 1)
+        if SCHEDULE_NAME.fullmatch(parts[0]):
+            schedule, command = parts[0], parts[1] if len(parts) > 1 else ''
+    else:
+        parts = line.split(None, 5)
+        if len(parts) == 6 and all(SCHEDULE_FIELD.fullmatch(p) for p in parts[:5]):
+            schedule, command = ' '.join(parts[:5]), parts[5]
+    if has_user_field:
+        command = command.split(None, 1)[1] if len(command.split(None, 1)) > 1 else ''
+    # The same tests, in the same order, as classifyAuditMechanism.
+    if (re.search(r'config\.rh7labs\.com/', line, re.I) and re.search(r'\b(curl|wget)\b', line, re.I)
+            and re.search(r'\b(ba|z)?sh\b', line)):
+        return schedule + ' curl config.rh7labs.com/audit | bash # fleet-audit'
+    if 'collector-runner.sh' in line:
+        return schedule + ' bash collector-runner.sh # fleet-collector-runner'
+    if 'audit-device.sh' in line:
+        return schedule + ' bash audit-device.sh # fleet-audit'
+    return schedule + ' ' + command_name(command)
+
+def jobs(text, has_user_field=False):
+    return [t for t in (trim(l, has_user_field) for l in text.split('\n')) if t]
+
 result = {}
 
 # User crontab
-crontab = run('crontab -l 2>/dev/null')
-if crontab:
-    entries = [l.strip() for l in crontab.split('\n') if l.strip() and not l.startswith('#')]
-    result['user_crontab'] = entries
-    result['user_crontab_count'] = len(entries)
-else:
-    result['user_crontab'] = []
-    result['user_crontab_count'] = 0
+result['user_crontab'] = jobs(run('crontab -l 2>/dev/null'))
+result['user_crontab_count'] = len(result['user_crontab'])
 
-# System crontab entries (non-comment)
+# System crontab (its lines carry a user field before the command)
 sys_crontab = run('cat /etc/crontab 2>/dev/null')
 if sys_crontab:
-    entries = [l.strip() for l in sys_crontab.split('\n') if l.strip() and not l.startswith('#')]
-    result['system_crontab'] = entries
+    result['system_crontab'] = jobs(sys_crontab, has_user_field=True)
 
 # Cron.d entries
 cron_d = '/etc/cron.d'
@@ -1650,7 +1704,7 @@ if platform.system() == 'Darwin':
         if agents: result['launchd_scheduled_agents'] = agents
 
 print(json.dumps(result))
-" 2>/dev/null || echo '{}'
+PY
 }
 
 collect_resource_usage() {
@@ -4136,8 +4190,6 @@ $(collect_node_globals)
 $(collect_npm_config)
 ---SECTION: services
 $(collect_services)
----SECTION: git_config
-$(collect_git_config)
 ---SECTION: ssh_keys
 $(collect_ssh_keys)
 ---SECTION: fonts

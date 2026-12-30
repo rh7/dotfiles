@@ -478,7 +478,21 @@ uninstall_schedule() {
   if [ "$OS" = "Darwin" ]; then
     launchctl unload "$PLIST" 2>/dev/null || true; rm -f "$PLIST"; log "removed LaunchAgent $LABEL"
   else
-    (crontab -l 2>/dev/null | grep -v 'fleet-collector-runner' | crontab -) || true; log "removed cron"
+    command -v crontab >/dev/null 2>&1 || { log "no cron job to remove"; return 0; }
+    if ! read_crontab; then
+      log "REFUSING to rewrite an unreadable crontab (${CRONTAB_ERR:-unknown error}) — any $LABEL cron line is STILL scheduled$(crontab_hint)"
+      return 1
+    fi
+    local kept
+    kept="$(printf '%s\n' "$CRONTAB_TEXT" | grep -v 'fleet-collector-runner' || true)"
+    if [ "$kept" = "$CRONTAB_TEXT" ]; then
+      log "no cron job to remove"
+    elif { [ -z "$kept" ] || printf '%s\n' "$kept"; } | crontab -; then
+      log "removed cron"
+    else
+      log "failed to write crontab — the $LABEL cron line is STILL scheduled"
+      return 1
+    fi
   fi
 }
 
