@@ -1621,7 +1621,7 @@ def run(cmd):
 
 SCHEDULE_FIELD = re.compile(
     r'(?:[0-9*,/~-]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)+', re.I)
-SCHEDULE_NAME = re.compile(r'@(?:reboot|yearly|annually|monthly|weekly|daily|midnight|hourly)', re.I)
+SCHEDULE_NAME = re.compile(r'@(?:yearly|annually|monthly|weekly|daily|midnight|hourly)', re.I)
 ENV_LINE = re.compile(r'''(?:[A-Za-z_]\w*|"[^"]*"|'[^']*')\s*=''')
 # A simple KEY=value prefix on a command. Anything harder to parse (nested
 # quotes, command substitution) is left in place, so the name check rejects it.
@@ -1634,6 +1634,7 @@ def command_name(command):
         if not m: break
         command = command[m.end():]
     first = command.split(None, 1)[0] if command else ''
+    if '=' in first: return '(command withheld)'
     name = first.rsplit('/', 1)[-1]
     return name if COMMAND_NAME.fullmatch(name) else '(command withheld)'
 
@@ -1655,7 +1656,7 @@ def trim(line, has_user_field):
     # The same tests, in the same order, as classifyAuditMechanism.
     if (re.search(r'config\.rh7labs\.com/', line, re.I) and re.search(r'\b(curl|wget)\b', line, re.I)
             and re.search(r'\b(ba|z)?sh\b', line)):
-        return schedule + ' curl config.rh7labs.com/audit | bash # fleet-audit'
+        return schedule + ' curl config.rh7labs.com/audit -o audit && bash audit # fleet-audit'
     if 'collector-runner.sh' in line:
         return schedule + ' bash collector-runner.sh # fleet-collector-runner'
     if 'audit-device.sh' in line:

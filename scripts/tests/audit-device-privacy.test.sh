@@ -18,7 +18,7 @@ SCRIPTS="$(cd "$(dirname "$0")/.." && pwd)"
 AUDIT="$SCRIPTS/audit-device.sh"
 RUNNER="$SCRIPTS/collector-runner.sh"
 command -v python3 >/dev/null || { echo "FATAL: needs python3" >&2; exit 1; }
-W="$(mktemp -d)"
+W="$(mktemp -d)" || exit 1  # an empty W would aim the stubs at the real /bin
 trap 'rm -rf "$W"' EXIT
 
 pass=0; fail=0
@@ -70,6 +70,11 @@ echo ""
 echo "cron lines in the payload"
 fn collect_crontabs > "$W/collect.sh"; echo 'collect_crontabs' >> "$W/collect.sh"
 [[ "$(wc -l < "$W/collect.sh")" -gt 20 ]] && good "collect_crontabs found" || bad "collect_crontabs found" "not in $AUDIT"
+# config-service refuses to serve a script with a line like these, even in a string,
+# and devices then keep running their old copy. Two rules of scanCollectorSource
+# (rh7/rh-device-management services/config-service/src/collectors.ts).
+check "no line the server's read-only scan rejects" "$(sed 's/#.*//' "$W/collect.sh" \
+  | grep -cE '(^|[^[:alnum:]_])(shutdown|reboot|halt)([^[:alnum:]_]|$)|(curl|wget)[^|]*\|[[:space:]]*(bash|sh|zsh)([^[:alnum:]_]|$)')" 0
 # collect <crontab text> -> user_crontab entries, one per line
 collect() {
   reset; printf '%s\n' "$1" > "$W/tab"
@@ -87,7 +92,10 @@ collect 'API_TOKEN=SECRET-env
 0 5 * * * https://SECRET-command@example.test
 @daily /usr/bin/report --key=SECRET-daily
 @SECRET-schedule something
-not-a-cron-line SECRET-junk' > "$W/out"
+not-a-cron-line SECRET-junk
+0 6 * * * (HOOK=https://hooks.example.test/T0/SECRETpath /opt/n.sh)
+0 7 * * * URL=https://h/$ID/SECRETpath run
+@reboot /opt/SECRET-boot --now' > "$W/out"
 check "no secret anywhere in the section" "$(grep -c SECRET "$W/json")" 0
 check "each job keeps its schedule and command name, nothing else" "$(cat "$W/out")" '*/5 * * * * curl
 0 2 * * 1-5 backup.sh
@@ -96,6 +104,9 @@ check "each job keeps its schedule and command name, nothing else" "$(cat "$W/ou
 0 5 * * * (command withheld)
 @daily report
 (schedule withheld) (command withheld)
+(schedule withheld) (command withheld)
+0 6 * * * (command withheld)
+0 7 * * * (command withheld)
 (schedule withheld) (command withheld)'
 
 # /etc/crontab carries a user field; the path is fixed, so trim() runs directly.
