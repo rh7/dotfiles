@@ -427,17 +427,45 @@ PLIST
 # read_crontab — sets CRONTAB_TEXT. Returns 0 when the crontab was read (an
 # absent crontab reads as empty) and 1 when it could NOT be read, with the error
 # in CRONTAB_ERR. Rewriting an unreadable crontab would drop every line in it.
-# Same function as in collector-runner.sh: both scripts ship as single files, so
-# neither can source the other.
+# The error is asked for in a second call, so a good read returns at once: that
+# keeps the gap between the last read and the write in write_crontab short.
+# read_crontab, without_lines and write_crontab are the same in
+# collector-runner.sh: both scripts ship as single files, so neither can source
+# the other.
 CRONTAB_TEXT=""; CRONTAB_ERR=""
 read_crontab() {
-  local errf rc=0
-  errf="$(mktemp)"
-  CRONTAB_TEXT="$(crontab -l 2>"$errf")" || rc=$?
-  CRONTAB_ERR="$(head -c 300 "$errf")"; rm -f "$errf"
-  [ "$rc" -eq 0 ] && return 0
-  case "$CRONTAB_ERR" in *"no crontab"*) CRONTAB_TEXT=""; return 0 ;; esac
+  CRONTAB_ERR=""
+  CRONTAB_TEXT="$(crontab -l 2>/dev/null)" && return 0
+  CRONTAB_TEXT=""
+  CRONTAB_ERR="$(crontab -l 2>&1 >/dev/null | head -c 300)" || true
+  case "$CRONTAB_ERR" in
+    "no crontab"*|"crontab: no crontab"*) return 0 ;;                  # cronie, Debian, macOS
+    "crontab: can't open '"*"': No such file or directory") return 0 ;; # BusyBox
+  esac
   return 1
+}
+
+# without_lines <grep arguments> — stdin without the matching lines. Fails when
+# grep did (exit 2 or more); exit 1 only means that no line is left. LC_ALL=C: in
+# a UTF-8 locale GNU grep drops lines with other bytes in them and still exits 0.
+without_lines() {
+  local rc=0
+  LC_ALL=C grep -v "$@" || rc=$?
+  [ "$rc" -le 1 ]
+}
+
+# write_crontab <text> — replaces the crontab that read_crontab last read. Reads
+# it again first and writes nothing when that fails or the text is not the same:
+# somebody saved an edit, or one of the reads was cut short. crontab(1) has no
+# lock, so an edit saved between this last read and the write is still lost.
+write_crontab() {
+  local before="$CRONTAB_TEXT"
+  read_crontab || return 1
+  if [ "$CRONTAB_TEXT" != "$before" ]; then
+    CRONTAB_ERR="it changed in the meantime, nothing was written; run this again"
+    return 1
+  fi
+  { [ -z "$1" ] || printf '%s\n' "$1"; } | crontab -
 }
 
 install_crontab() {
@@ -454,19 +482,21 @@ install_crontab() {
     err "Refusing to rewrite an unreadable crontab (${CRONTAB_ERR:-unknown error}) — daily audit NOT scheduled."
     return 1
   fi
-  # Strip any prior fleet entries. `|| true`: with nothing left to keep, `grep -v`
-  # exits 1, which under `set -euo pipefail` would abort before anything is written.
-  existing="$(printf '%s\n' "$CRONTAB_TEXT" | grep -v "$CRON_TAG" | grep -v "$OLD_CRON_TAG" || true)"
+  # Strip any prior fleet entries.
+  if ! existing="$(printf '%s\n' "$CRONTAB_TEXT" | without_lines "$CRON_TAG" | without_lines "$OLD_CRON_TAG")"; then
+    err "Could not filter the crontab, nothing was written — daily audit NOT scheduled."
+    return 1
+  fi
   if [[ -n "$existing" ]]; then
     new_crontab="${existing}"$'\n'"${cron_line}"
   else
     new_crontab="${cron_line}"
   fi
-  if printf '%s\n' "$new_crontab" | crontab -; then
+  if write_crontab "$new_crontab"; then
     ok "Installed daily audit cron (8:$(printf '%02d' "$cron_min") AM)"
     info "→ $audit_cmd"
   else
-    err "Failed to write crontab (is the cron service running?) — daily audit NOT scheduled."
+    err "Failed to write crontab (${CRONTAB_ERR:-is the cron service running?}) — daily audit NOT scheduled."
     return 1
   fi
 }
@@ -498,13 +528,16 @@ uninstall_schedule() {
       return 1
     fi
     local kept
-    kept="$(printf '%s\n' "$CRONTAB_TEXT" | grep -v "$CRON_TAG" | grep -v "$OLD_CRON_TAG" || true)"
+    if ! kept="$(printf '%s\n' "$CRONTAB_TEXT" | without_lines "$CRON_TAG" | without_lines "$OLD_CRON_TAG")"; then
+      err "Could not filter the crontab, nothing was written — any audit cron job is still scheduled."
+      return 1
+    fi
     if [[ "$kept" == "$CRONTAB_TEXT" ]]; then
       info "No audit cron job installed"
-    elif { [[ -z "$kept" ]] || printf '%s\n' "$kept"; } | crontab -; then
+    elif write_crontab "$kept"; then
       ok "Removed audit cron job"
     else
-      err "Failed to write crontab — the audit cron job is still scheduled."
+      err "Failed to write crontab (${CRONTAB_ERR:-unknown error}) — the audit cron job is still scheduled."
       return 1
     fi
   fi
@@ -1626,17 +1659,18 @@ ENV_LINE = re.compile(r'''(?:[A-Za-z_]\w*|"[^"]*"|'[^']*')\s*=''')
 # A simple KEY=value prefix on a command. Anything harder to parse (nested
 # quotes, command substitution) is left in place, so the name check rejects it.
 ENV_PREFIX = re.compile(r'''[A-Za-z_]\w*=(?:'[^']*'|"[^"\\`$]*"|[^\s'"\\`$;&|<>()]*)\s+''')
-COMMAND_NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.+-]*')
+# The whole first word must be a plain path, or nothing of it is sent: in
+# 'notify>/x/TOKEN' or 'https://x/TOKEN' the part after the last slash is no name.
+COMMAND_PATH = re.compile(r'(?:[A-Za-z0-9_.+~${}-]*/)*([A-Za-z0-9_][A-Za-z0-9_.+-]*)')
 
 def command_name(command):
+    command = command.split('%', 1)[0]  # cron sends the rest to the job as input
     while True:
         m = ENV_PREFIX.match(command)
         if not m: break
         command = command[m.end():]
-    first = command.split(None, 1)[0] if command else ''
-    if '=' in first: return '(command withheld)'
-    name = first.rsplit('/', 1)[-1]
-    return name if COMMAND_NAME.fullmatch(name) else '(command withheld)'
+    m = COMMAND_PATH.fullmatch(command.split(None, 1)[0]) if command.strip() else None
+    return m.group(1) if m else '(command withheld)'
 
 def trim(line, has_user_field):
     # One crontab line -> what may be uploaded, or None when it is not a job.

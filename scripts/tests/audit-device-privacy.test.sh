@@ -4,7 +4,8 @@
 #
 #   * no git config section, and no secret from a crontab in the payload;
 #   * the three fleet audit jobs are still recognised by config-service;
-#   * a crontab that cannot be READ is never written.
+#   * a crontab that cannot be read or filtered, or that changed since it was
+#     read, is never written.
 #
 # `crontab`, `git`, `uname` and `launchctl` are stubs, both on PATH and as
 # exported functions. The functions are what keep this safe: audit-device.sh
@@ -27,14 +28,21 @@ bad()  { printf '  \033[31m✗\033[0m %s\n' "$1"; printf '      %s\n' "$2"; fail
 check() { if [[ "$2" == "$3" ]]; then good "$1"; else bad "$1" "expected '$3', got '$2'"; fi; }
 
 # crontab stub. `-l` prints $W/tab, or fails with $W/read-error when that exists;
-# `-` replaces $W/tab and leaves $W/wrote behind.
+# `-` replaces $W/tab and leaves $W/wrote behind. $W/after-read is shell code that
+# runs once, right after the first `-l`: what happens between read and write.
 mkdir -p "$W/bin" "$W/home"
 cat > "$W/bin/crontab" <<EOF
 #!/usr/bin/env bash
 case "\${1:-}" in
-  -l) if [ -f "$W/read-error" ]; then cat "$W/read-error" >&2; exit 1; fi
-      [ -f "$W/tab" ] || { echo "no crontab for tester" >&2; exit 1; }
-      cat "$W/tab" ;;
+  -l) rc=0
+      if [ -f "$W/read-error" ]; then cat "$W/read-error" >&2; rc=1
+      elif [ -f "$W/tab" ]; then cat "$W/tab"
+      elif [ -f "$W/no-tab-text" ]; then cat "$W/no-tab-text" >&2; rc=1
+      else echo "no crontab for tester" >&2; rc=1; fi
+      if [ -f "$W/after-read" ]; then
+        mv "$W/after-read" "$W/hook"; cd "$W"; . "$W/hook"
+      fi
+      exit \$rc ;;
   *)  touch "$W/wrote"; cat > "$W/tab" ;;
 esac
 EOF
@@ -52,14 +60,21 @@ crontab()   { "$STUBS/crontab" "$@"; }
 git()       { "$STUBS/git" "$@"; }
 uname()     { "$STUBS/uname" "$@"; }
 launchctl() { "$STUBS/launchctl" "$@"; }
-export -f crontab git uname launchctl
+# With $W/grep-fails, a filtering `grep -v` dies after its first line.
+grep() {
+  if [ -f "$STUBS/../grep-fails" ]; then
+    case " $* " in *" -v"*) head -n 1; return 2 ;; esac
+  fi
+  command grep "$@"
+}
+export -f crontab git uname launchctl grep
 
-reset() { rm -f "$W/tab" "$W/read-error" "$W/wrote"; }
+reset() { rm -f "$W/tab" "$W/read-error" "$W/wrote" "$W/after-read" "$W/no-tab-text" "$W/grep-fails"; }
 wrote() { [[ -f "$W/wrote" ]] && echo yes || echo no; }
 
-# One function of audit-device.sh, cut out and run on its own: collecting the
+# fn <name> [script] — one function, cut out to run on its own: collecting the
 # whole audit would read this machine.
-fn() { awk -v f="$1() {" '$0==f{p=1} p{print} p&&/^}/{exit}' "$AUDIT"; }
+fn() { awk -v f="$1() {" '$0==f{p=1} p{print} p&&/^}/{exit}' "${2:-$AUDIT}"; }
 
 echo "git config"
 check "no git config collector" "$(grep -c 'collect_git_config' "$AUDIT")" 0
@@ -95,7 +110,13 @@ collect 'API_TOKEN=SECRET-env
 not-a-cron-line SECRET-junk
 0 6 * * * (HOOK=https://hooks.example.test/T0/SECRETpath /opt/n.sh)
 0 7 * * * URL=https://h/$ID/SECRETpath run
-@reboot /opt/SECRET-boot --now' > "$W/out"
+@reboot /opt/SECRET-boot --now
+0 8 * * * /opt/notify%https://hooks.example.test/T0/SECRETstdin
+0 9 * * * A=x%y/SECRETstdin run
+0 10 * * * /opt/notify>/var/x/SECRETredirect
+0 11 * * * /opt/notify;/opt/SECRETchain
+0 12 * * * https://hooks.example.test/T0/SECRETurl
+0 13 * * * $HOME/bin/sync.sh SECRET' > "$W/out"
 check "no secret anywhere in the section" "$(grep -c SECRET "$W/json")" 0
 check "each job keeps its schedule and command name, nothing else" "$(cat "$W/out")" '*/5 * * * * curl
 0 2 * * 1-5 backup.sh
@@ -107,7 +128,13 @@ check "each job keeps its schedule and command name, nothing else" "$(cat "$W/ou
 (schedule withheld) (command withheld)
 0 6 * * * (command withheld)
 0 7 * * * (command withheld)
-(schedule withheld) (command withheld)'
+(schedule withheld) (command withheld)
+0 8 * * * notify
+0 9 * * * (command withheld)
+0 10 * * * (command withheld)
+0 11 * * * (command withheld)
+0 12 * * * (command withheld)
+0 13 * * * sync.sh'
 
 # /etc/crontab carries a user field; the path is fixed, so trim() runs directly.
 sed -n "/<<'PY'/,/^PY\$/p" "$W/collect.sh" | sed '1d;$d' | sed '/^result = {}/,$d' > "$W/trim.py"
@@ -175,6 +202,63 @@ for a in audit-install audit-uninstall runner-install runner-uninstall; do
 done
 reset; : > "$W/read-error"; act audit-install
 check "a read that fails without a message also writes nothing" "$(wrote)" no
+reset; echo "crontab: /etc/pam.d: denied, no crontab access" > "$W/read-error"; act audit-install
+check "an error that only mentions 'no crontab' also writes nothing" "$(wrote)" no
+
+# Between the read and the write: somebody saves an edit, or reads start to fail.
+NEW='0 9 * * * saved-just-now'
+for a in audit-install audit-uninstall runner-install runner-uninstall; do
+  [[ "$a" == audit-* ]] && line="$AUDIT_LINE" || line="$RUNNER_LINE"
+  reset; printf '%s\n%s\n' "$MINE" "$line" > "$W/tab"; echo "echo '$NEW' >> tab" > "$W/after-read"
+  act "$a"
+  check "$a, crontab edited meanwhile: the edit survives" "$(cat "$W/tab")" "$MINE
+$line
+$NEW"
+  check "$a, crontab edited meanwhile: nothing written" "$(wrote)" no
+  [[ $RC -ne 0 ]] && grep -q "changed in the meantime" <<<"$OUT" \
+    && good "$a, crontab edited meanwhile: fails and says why" || bad "$a, crontab edited meanwhile: fails and says why" "rc $RC: $OUT"
+  reset; printf '%s\n%s\n' "$MINE" "$line" > "$W/tab"; echo "echo 'crontab: I/O error' > read-error" > "$W/after-read"
+  act "$a"
+  check "$a, second read fails: nothing written" "$(wrote)/$([[ $RC -ne 0 ]] && echo fails)" no/fails
+
+  # A filter that dies has not said "nothing is left".
+  reset; printf '%s\n%s\n' "$MINE" "$line" > "$W/tab"; touch "$W/grep-fails"
+  act "$a"
+  check "$a, filter dies: nothing written, fails" "$(wrote)/$([[ $RC -ne 0 ]] && echo fails)" no/fails
+  grep -qE "Removed audit cron|removed cron|[Ii]nstalled" <<<"$OUT" \
+    && bad "$a, filter dies: reports no success" "$OUT" || good "$a, filter dies: reports no success"
+
+  # GNU grep in a UTF-8 locale drops a line with a Latin-1 byte, and exits 0.
+  reset; printf '# caf\351\n%s\n# \374ber\n' "$MINE" > "$W/keep"; { cat "$W/keep"; echo "$line"; } > "$W/tab"
+  LC_ALL=C.UTF-8 act "$a"
+  head -n 3 "$W/tab" | cmp -s - "$W/keep" \
+    && good "$a: lines that are not UTF-8 are kept" || bad "$a: lines that are not UTF-8 are kept" "$(od -c "$W/tab" | head -5)"
+done
+for a in audit-install runner-install; do
+  reset; echo "echo '$NEW' > tab" > "$W/after-read"; act "$a"
+  check "$a, first crontab saved meanwhile: it survives" "$(cat "$W/tab")/$(wrote)" "$NEW/no"
+  reset; echo "crontab: can't open 'tester': No such file or directory" > "$W/no-tab-text"; act "$a"
+  check "$a, no crontab on BusyBox: exactly one line written" "$(grep -c '# fleet-' "$W/tab" 2>/dev/null)/$RC" 1/0
+done
+
+# The runner's third rewrite: the short-link line it replaces.
+SHORT='24 8 * * * curl -fsSL https://config.rh7labs.com/audit -o "$t" && bash "$t" # fleet-audit'
+{ echo 'set -euo pipefail; OS=Linux; LABEL=test; log() { echo "$*"; }; CRONTAB_TEXT=""; CRONTAB_ERR=""'
+  grep '^SHORTLINK_CRON_RE=\|^LEGACY_AUDIT_LABEL=' "$RUNNER"
+  for f in read_crontab without_lines write_crontab crontab_hint retire_legacy_schedules; do fn "$f" "$RUNNER"; done
+  echo retire_legacy_schedules; } > "$W/retire.sh"
+retire() { reset; printf '%s\n%s\n' "$MINE" "$SHORT" > "$W/tab"; eval "$1"; OUT="$(bash "$W/retire.sh" 2>&1)"; RC=$?; }
+retire :
+check "short-link clean-up: only that line goes" "$(cat "$W/tab")/$RC" "$MINE/0"
+retire 'echo "echo \"$NEW\" >> tab" > "$W/after-read"'
+check "short-link clean-up, crontab edited meanwhile: nothing written, warns" "$(wrote)/$RC/$(grep -c WARNING <<<"$OUT")" no/1/1
+retire 'touch "$W/grep-fails"'
+check "short-link clean-up, filter dies: nothing written, warns" "$(wrote)/$RC/$(grep -c WARNING <<<"$OUT")" no/1/1
+
+for f in read_crontab without_lines write_crontab; do
+  [[ -n "$(fn "$f")" && "$(fn "$f")" == "$(fn "$f" "$RUNNER")" ]] \
+    && good "$f is the same in both scripts" || bad "$f is the same in both scripts" "keep them in step"
+done
 
 for a in audit-install runner-install; do
   reset; act "$a"
