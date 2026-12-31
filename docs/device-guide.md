@@ -360,8 +360,8 @@ The audit collects Homebrew formulas/casks/taps, App Store apps (ids when
 `mas` is installed), every app in /Applications and ~/Applications
 (`application_bundles` keeps the location and an App Store receipt flag),
 macOS defaults, Dock apps, CLI tools, Node globals, npm config (incl.
-accidental `/nix/store` prefixes), services, git config, SSH key names and
-fonts.
+accidental `/nix/store` prefixes), services, cron jobs (schedule and command name
+only), SSH key names and fonts.
 
 > **Nix + mutable CLIs:** Node itself is provided by Nix/Home Manager. Mutable
 > npm CLIs such as Codex use `~/.npm-global`; native user installers such as
