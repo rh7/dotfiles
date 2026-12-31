@@ -68,6 +68,12 @@ grep() {
   command grep "$@"
 }
 export -f crontab git uname launchctl grep
+# A bash can be built or started so that it ignores exported functions. The scripts
+# below would then reach the real crontab, so check first, with the bash they run in.
+for f in crontab git uname launchctl grep; do
+  [[ "$(bash -c "type -t $f")" == function ]] \
+    || { echo "FATAL: this bash ignores exported functions; not running against the real $f" >&2; exit 1; }
+done
 
 reset() { rm -f "$W/tab" "$W/read-error" "$W/wrote" "$W/after-read" "$W/no-tab-text" "$W/grep-fails"; }
 wrote() { [[ -f "$W/wrote" ]] && echo yes || echo no; }
