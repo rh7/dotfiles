@@ -360,8 +360,8 @@ The audit collects Homebrew formulas/casks/taps, App Store apps (ids when
 `mas` is installed), every app in /Applications and ~/Applications
 (`application_bundles` keeps the location and an App Store receipt flag),
 macOS defaults, Dock apps, CLI tools, Node globals, npm config (incl.
-accidental `/nix/store` prefixes), services, git config, SSH key names and
-fonts.
+accidental `/nix/store` prefixes), services, cron jobs (schedule and command name
+only; what it cannot read safely is sent as "withheld"), SSH key names and fonts.
 
 > **Nix + mutable CLIs:** Node itself is provided by Nix/Home Manager. Mutable
 > npm CLIs such as Codex use `~/.npm-global`; native user installers such as
@@ -410,8 +410,9 @@ in (`services.rh7.fleetAudit.scheduler = "system-daemon"`,
 `modules/darwin/fleet-audit.nix`). A
 host without either: `./scripts/collector-runner.sh --install` once
 (idempotent; it also removes the legacy unverified short-link `# fleet-audit`
-cron line — no other cron line — and retires a legacy `com.rh7.audit`
-LaunchAgent). A legacy `auto-sync.sh` heartbeat cron goes with `./scripts/device
+cron line exactly as `audit-device.sh` wrote it, and retires a legacy
+`com.rh7.audit` LaunchAgent; an edited one stays, and the command fails and
+gives its line number). A legacy `auto-sync.sh` heartbeat cron goes with `./scripts/device
 sync --uninstall`. Non-nix devices (Mac or Linux, clone or not) enrol — or
 migrate off a legacy schedule — with the same
 `curl -fsSL https://config.rh7labs.com/enroll | bash`: it runs one gated audit

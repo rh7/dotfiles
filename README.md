@@ -653,8 +653,10 @@ the clone's copy, else a self-installed `~/.cache/fleet-collector/collector-runn
 Only that runner counts as healthy: a legacy unverified schedule — the
 short-link `# fleet-audit` cron line (`curl … config.rh7labs.com/audit … bash`)
 or the `com.rh7.audit` LaunchAgent — is migrated by a plain re-run of `enroll`
-(no `--force`); `--install` removes that cron line (only it) and retires the
-legacy agent.
+(no `--force`); `--install` removes that cron line exactly as `audit-device.sh`
+wrote it, and retires the legacy agent. An edited or hand-written
+`# fleet-audit` job with that host stays: `--install` and `enroll` then fail and
+give its line number, and you delete it with `crontab -e`.
 
 One legacy heartbeat path survives: the `device sync --install` cron runs
 `heartbeat.sh` every 30 minutes, which posts role `workstation`. Remove it with
