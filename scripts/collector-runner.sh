@@ -281,7 +281,11 @@ resolve_self() {
 # under LC_ALL=C (see without_lines) a negated class also matches the bytes of an
 # "é", and `/auditéx` would count as this link. The list is every ASCII sign but
 # `-` and `.` (and `_` after the link), and means the same in every locale.
-SHORTLINK_CRON_RE='(^|[][:space:]!"#$%&'\''()*+,/:;<=>?@\^`{|}~[_])(https?://)?config\.rh7labs\.com/audit([][:space:]!"#$%&'\''()*+,/:;<=>?@\^`{|}~[]|$).*#[[:space:]]*fleet-audit([[:space:]]*$)'
+# Around the marker any space counts, also the Unicode ones (no-break, em, …).
+# Under LC_ALL=C [[:space:]] is ASCII only, so SHORTLINK_SPACE adds their bytes: a
+# job missed here would go on running unverified code after a "successful" install.
+SHORTLINK_SPACE=$'([[:space:]]|\xc2\x85|\xc2\xa0|\xe1\x9a\x80|\xe2\x80(\x80|\x81|\x82|\x83|\x84|\x85|\x86|\x87|\x88|\x89|\x8a|\xa8|\xa9|\xaf)|\xe2\x81\x9f|\xe3\x80\x80)*'
+SHORTLINK_CRON_RE='(^|[][:space:]!"#$%&'\''()*+,/:;<=>?@\^`{|}~[_])(https?://)?config\.rh7labs\.com/audit([][:space:]!"#$%&'\''()*+,/:;<=>?@\^`{|}~[]|$).*#'"$SHORTLINK_SPACE"'fleet-audit'"$SHORTLINK_SPACE"'$'
 LEGACY_AUDIT_LABEL="com.rh7.audit"
 
 # read_crontab — sets CRONTAB_TEXT. Returns 0 when the crontab was read (an

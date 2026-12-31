@@ -60,12 +60,15 @@ crontab()   { "$STUBS/crontab" "$@"; }
 git()       { "$STUBS/git" "$@"; }
 uname()     { "$STUBS/uname" "$@"; }
 launchctl() { "$STUBS/launchctl" "$@"; }
-# With $W/grep-fails, a filtering `grep -v` dies after its first line.
+# With $W/grep-fails, a filtering `grep -v` dies after its first line. The real one
+# is called by its path: in bash 3.2 a failing `command grep` ends a `set -e` script,
+# even inside an `if`.
+REAL_GREP="$(type -P grep)"; export REAL_GREP
 grep() {
   if [ -f "$STUBS/../grep-fails" ]; then
     case " $* " in *" -v"*) head -n 1; return 2 ;; esac
   fi
-  command grep "$@"
+  "$REAL_GREP" "$@"
 }
 export -f crontab git uname launchctl grep
 # A bash can be built or started so that it ignores exported functions. The scripts
@@ -80,7 +83,7 @@ wrote() { [[ -f "$W/wrote" ]] && echo yes || echo no; }
 
 # fn <name> [script] — one function, cut out to run on its own: collecting the
 # whole audit would read this machine.
-fn() { awk -v f="$1() {" '$0==f{p=1} p{print} p&&/^}/{exit}' "${2:-$AUDIT}"; }
+fn() { awk -v f="$1() {" 'index($0,f)==1{p=1} p{print} p&&/^}/{exit}' "${2:-$AUDIT}"; }
 
 echo "git config"
 check "no git config collector" "$(grep -c 'collect_git_config' "$AUDIT")" 0
@@ -265,12 +268,17 @@ SHORT='24 8 * * * curl -fsSL https://config.rh7labs.com/audit -o "$t" && bash "$
   for f in read_crontab without_lines write_crontab crontab_hint retire_legacy_schedules; do fn "$f" "$RUNNER"; done
   echo retire_legacy_schedules; } > "$W/retire.sh"
 retire() { reset; printf '%s\n%s\n' "$MINE" "$SHORT" > "$W/tab"; eval "$1"; OUT="$(bash "$W/retire.sh" 2>&1)"; RC=$?; }
+# What enroll.sh sees in the same crontab: it must agree with the runner.
+ENROLL="$SCRIPTS/enroll.sh"
+{ echo 'set -euo pipefail; OS=Linux'; grep '^SHORTLINK_[A-Z_]*=' "$ENROLL"; fn legacy_schedule "$ENROLL"
+  echo 'legacy_schedule || echo none'; } > "$W/enroll-check.sh"
+enroll_sees() { bash "$W/enroll-check.sh" | cut -d' ' -f1-2; }
 retire :
 check "short-link clean-up: only that line goes" "$(cat "$W/tab")/$RC" "$MINE/0"
 # A longer name is another link, also when it goes on with a letter outside ASCII
 # (UTF-8 or Latin-1): the filter runs under LC_ALL=C and sees single bytes.
 printf '%s\n' "$MINE" > "$W/keep"
-for u in config.rh7labs.com/audit{x,-x,_x,.x,$'\303\251x',$'\351x'} {x,-,.,$'\303\251',$'\351'}config.rh7labs.com/audit; do
+for u in config.rh7labs.com/audit{x,-x,_x,.x,$'\303\251x',$'\351x',$'\342\200\203'} {x,-,.,$'\303\251',$'\351'}config.rh7labs.com/audit; do
   printf '24 8 * * * curl -fsSL %s -o /x/t && bash /x/t # fleet-audit\n' "$u"
 done >> "$W/keep"
 for l in C C.UTF-8; do
@@ -278,9 +286,24 @@ for l in C C.UTF-8; do
   cmp -s "$W/tab" "$W/keep" && good "short-link clean-up, $l: other links are kept" \
     || bad "short-link clean-up, $l: other links are kept" "$(diff "$W/tab" "$W/keep" | od -c | head -5)"
   reset; { cat "$W/keep"; echo "$SHORT"; } > "$W/tab"; act runner-install
-  head -n 12 "$W/tab" | cmp -s - "$W/keep" && [[ "$(wc -l < "$W/tab")" -eq 13 ]] \
+  head -n 13 "$W/tab" | cmp -s - "$W/keep" && [[ "$(wc -l < "$W/tab")" -eq 14 ]] \
     && good "runner-install, $l: other links are kept, the short link goes" \
     || bad "runner-install, $l: other links are kept, the short link goes" "$(od -c "$W/tab" | tail -5)"
+  reset; cp "$W/keep" "$W/tab"
+  check "enroll, $l: other links are not the short link" "$(enroll_sees)" none
+  # The marker may have any space around it: em space, no-break space.
+  for s in $'\342\200\203' $'\302\240'; do
+    n="$(printf %s "$s" | od -An -tx1 | tr -d ' ')"
+    for marked in "${SHORT% fleet-audit}${s}fleet-audit" "$SHORT$s"; do
+      reset; printf '%s\n%s\n' "$MINE" "$marked" > "$W/tab"
+      check "enroll, $l: marker with space $n is seen" "$(enroll_sees)" "unverified short-link"
+      retire 'printf "%s\n%s\n" "$MINE" "$marked" > "$W/tab"'
+      check "short-link clean-up, $l: marker with space $n goes" "$(cat "$W/tab")/$RC" "$MINE/0"
+      reset; printf '%s\n%s\n' "$MINE" "$marked" > "$W/tab"; act runner-install
+      check "runner-install, $l: marker with space $n goes" \
+        "$(grep -c rh7labs "$W/tab")/$(grep -cxF "$MINE" "$W/tab")/$(grep -c '# fleet-collector-runner' "$W/tab")/$RC" 0/1/1/0
+    done
+  done
   unset LC_ALL
 done
 for u in '"https://config.rh7labs.com/audit"' "'config.rh7labs.com/audit'" 'https://config.rh7labs.com/audit?x=1' 'config.rh7labs.com/audit|sh' 'https://config.rh7labs.com/audit;' '$(curl config.rh7labs.com/audit)'; do
