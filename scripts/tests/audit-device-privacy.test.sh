@@ -158,6 +158,22 @@ check "each job keeps its schedule and command name, nothing else" "$(cat "$W/ou
 0 17 * * * backup
 (schedule withheld) (command withheld)'
 
+# BusyBox joins lines that end in a backslash, also through a blank line.
+check "continued lines: no argument is taken for a schedule" "$(collect '0 1 * * * /opt/a \
+4711 1 2 3 4 caf'$'\351''
+0 2 * * * /opt/b \\
+
+4711 1 2 3 4 x
+0 3 * * * /opt/c \
+4711 1 2 3 4 bash /x/audit-device.sh
+0 4 * * * /opt/d')" '0 1 * * * a
+(schedule withheld) (command withheld)
+0 2 * * * b
+(schedule withheld) (command withheld)
+0 3 * * * c
+(schedule withheld) bash audit-device.sh # fleet-audit
+0 4 * * * d'
+
 # /etc/crontab carries a user field; the path is fixed, so trim() runs directly.
 sed -n "/<<'PY'/,/^PY\$/p" "$W/collect.sh" | sed '1d;$d' | sed '/^result = {}/,$d' > "$W/trim.py"
 echo 'print(chr(10).join(jobs("SHELL=/bin/sh\n17 * * * * root cd / && run-parts --token SECRET /etc/cron.hourly\n5 8 * * * dev bash /home/dev/collector-runner.sh SECRET", True)))' >> "$W/trim.py"
@@ -343,6 +359,15 @@ for a in audit-install runner-install; do
   check "$a, no crontab for user: exactly one line written" "$(grep -c '# fleet-' "$W/tab" 2>/dev/null)/$RC" 1/0
   reset; printf '%s\n%s\n%s\n' "$MINE" "$AUDIT_LINE" "$RUNNER_LINE" > "$W/tab"; act "$a"
   check "$a: other lines are kept" "$(grep -cxF "$MINE" "$W/tab")" 1
+done
+# BusyBox reads the blank line as part of the job, so dropping it changes the job.
+printf '%s\n' '0 2 * * * job \\' '' > "$W/keep"
+for a in audit-install audit-uninstall runner-install runner-uninstall retire; do
+  case "$a" in audit-*) line="$AUDIT_LINE" ;; runner-*) line="$RUNNER_LINE" ;; *) line="$SHORT" ;; esac
+  reset; { echo "$line"; cat "$W/keep"; } > "$W/tab"
+  if [[ "$a" == retire ]]; then OUT="$(bash "$W/retire.sh" 2>&1)"; RC=$?; else act "$a"; fi
+  if [[ "$a" == *-install ]]; then sed '$d' "$W/tab"; else cat "$W/tab"; fi | cmp -s - "$W/keep" && [[ $RC -eq 0 ]] \
+    && good "$a: blank lines at the end stay" || bad "$a: blank lines at the end stay" "rc $RC: $OUT $(od -c "$W/tab" | head -12)"
 done
 for a in audit-uninstall runner-uninstall; do
   [[ "$a" == audit-* ]] && line="$AUDIT_LINE" || line="$RUNNER_LINE"

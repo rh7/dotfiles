@@ -429,13 +429,20 @@ PLIST
 # in CRONTAB_ERR. Rewriting an unreadable crontab would drop every line in it.
 # The error is asked for in a second call, so a good read returns at once: that
 # keeps the gap between the last read and the write in write_crontab short.
+# The text keeps its blank lines at the end: BusyBox reads them as part of a last
+# job that ends in backslashes. $(...) would drop them, so each one that holds
+# crontab text ends in a dot, which is taken off again.
 # read_crontab, without_lines and write_crontab are the same in
 # collector-runner.sh: both scripts ship as single files, so neither can source
 # the other.
 CRONTAB_TEXT=""; CRONTAB_ERR=""
 read_crontab() {
   CRONTAB_ERR=""
-  CRONTAB_TEXT="$(crontab -l 2>/dev/null)" && return 0
+  if CRONTAB_TEXT="$(crontab -l 2>/dev/null && echo .)"; then
+    CRONTAB_TEXT="${CRONTAB_TEXT%.}"
+    case "$CRONTAB_TEXT" in ""|*$'\n') ;; *) CRONTAB_TEXT="$CRONTAB_TEXT"$'\n' ;; esac
+    return 0
+  fi
   CRONTAB_TEXT=""
   CRONTAB_ERR="$(crontab -l 2>&1 >/dev/null | head -c 300)" || true
   case "$CRONTAB_ERR" in
@@ -465,7 +472,7 @@ write_crontab() {
     CRONTAB_ERR="it changed in the meantime, nothing was written; run this again"
     return 1
   fi
-  { [ -z "$1" ] || printf '%s\n' "$1"; } | crontab -
+  printf '%s' "$1" | crontab -
 }
 
 install_crontab() {
@@ -483,15 +490,11 @@ install_crontab() {
     return 1
   fi
   # Strip any prior fleet entries.
-  if ! existing="$(printf '%s\n' "$CRONTAB_TEXT" | without_lines "$CRON_TAG" | without_lines "$OLD_CRON_TAG")"; then
+  if ! existing="$(printf '%s.\n' "$CRONTAB_TEXT" | without_lines "$CRON_TAG" | without_lines "$OLD_CRON_TAG")"; then
     err "Could not filter the crontab, nothing was written — daily audit NOT scheduled."
     return 1
   fi
-  if [[ -n "$existing" ]]; then
-    new_crontab="${existing}"$'\n'"${cron_line}"
-  else
-    new_crontab="${cron_line}"
-  fi
+  new_crontab="${existing%.}${cron_line}"$'\n'
   if write_crontab "$new_crontab"; then
     ok "Installed daily audit cron (8:$(printf '%02d' "$cron_min") AM)"
     info "→ $audit_cmd"
@@ -528,10 +531,11 @@ uninstall_schedule() {
       return 1
     fi
     local kept
-    if ! kept="$(printf '%s\n' "$CRONTAB_TEXT" | without_lines "$CRON_TAG" | without_lines "$OLD_CRON_TAG")"; then
+    if ! kept="$(printf '%s.\n' "$CRONTAB_TEXT" | without_lines "$CRON_TAG" | without_lines "$OLD_CRON_TAG")"; then
       err "Could not filter the crontab, nothing was written — any audit cron job is still scheduled."
       return 1
     fi
+    kept="${kept%.}"
     if [[ "$kept" == "$CRONTAB_TEXT" ]]; then
       info "No audit cron job installed"
     elif write_crontab "$kept"; then
@@ -1688,6 +1692,8 @@ def trim(line, has_user_field, continued):
             schedule, command = ' '.join(parts[:5]), parts[5]
     if has_user_field:
         command = command.split(None, 1)[1] if len(command.split(None, 1)) > 1 else ''
+    # What looks like a schedule there may be the arguments of the job before it.
+    if continued: schedule, command = '(schedule withheld)', ''
     # The same tests, in the same order, as classifyAuditMechanism.
     if (re.search(r'config\.rh7labs\.com/', line, re.I) and re.search(r'\b(curl|wget)\b', line, re.I)
             and re.search(r'\b(ba|z)?sh\b', line)):
@@ -1699,15 +1705,17 @@ def trim(line, has_user_field, continued):
     # Python also splits words at a carriage return or a no-break space, the shell
     # does not: with such a character the first word may be part of a value.
     if re.search(r'[^\t -~]', line): return schedule + ' (command withheld)'
-    # BusyBox joins a line that ends in a backslash with the next one, so what looks
-    # like a job there may be the arguments of the job before it.
-    if continued: return '(schedule withheld) (command withheld)'
     return schedule + ' ' + command_name(command)
 
 def jobs(text, has_user_field=False):
-    lines = text.split('\n')
-    return [t for t in (trim(l, has_user_field, before.endswith('\\'))
-                        for before, l in zip([''] + lines, lines)) if t]
+    # BusyBox replaces a backslash at the end of a line with the next line, and then
+    # looks at the end of the result again: "x \\" goes on after a blank line.
+    kept, joined = [], ''
+    for line in text.split('\n'):
+        continued = joined.endswith('\\')
+        joined = joined[:-1] + line if continued else line
+        kept.append(trim(line, has_user_field, continued))
+    return [t for t in kept if t]
 
 result = {}
 

@@ -291,11 +291,18 @@ LEGACY_AUDIT_LABEL="com.rh7.audit"
 # LaunchAgent there) — "unreadable" must never read as "no short-link line".
 # The error is asked for in a second call, so a good read returns at once: that
 # keeps the gap between the last read and the write in write_crontab short.
+# The text keeps its blank lines at the end: BusyBox reads them as part of a last
+# job that ends in backslashes. $(...) would drop them, so each one that holds
+# crontab text ends in a dot, which is taken off again.
 # read_crontab, without_lines and write_crontab are the same in audit-device.sh.
 CRONTAB_TEXT=""; CRONTAB_ERR=""
 read_crontab() {
   CRONTAB_ERR=""
-  CRONTAB_TEXT="$(crontab -l 2>/dev/null)" && return 0
+  if CRONTAB_TEXT="$(crontab -l 2>/dev/null && echo .)"; then
+    CRONTAB_TEXT="${CRONTAB_TEXT%.}"
+    case "$CRONTAB_TEXT" in ""|*$'\n') ;; *) CRONTAB_TEXT="$CRONTAB_TEXT"$'\n' ;; esac
+    return 0
+  fi
   CRONTAB_TEXT=""
   CRONTAB_ERR="$(crontab -l 2>&1 >/dev/null | head -c 300)" || true
   case "$CRONTAB_ERR" in
@@ -325,7 +332,7 @@ write_crontab() {
     CRONTAB_ERR="it changed in the meantime, nothing was written; run this again"
     return 1
   fi
-  { [ -z "$1" ] || printf '%s\n' "$1"; } | crontab -
+  printf '%s' "$1" | crontab -
 }
 
 crontab_hint() {
@@ -358,14 +365,14 @@ retire_legacy_schedules() {
     log "WARNING: cannot read the crontab (${CRONTAB_ERR:-unknown error}), so an unverified short-link '# fleet-audit' line cannot be ruled out$(crontab_hint)"
     return 1
   fi
-  if ! filtered="$(printf '%s\n' "$CRONTAB_TEXT" | without_lines -E "$SHORTLINK_OWN_RE")" \
+  if ! filtered="$(printf '%s.\n' "$CRONTAB_TEXT" | without_lines -E "$SHORTLINK_OWN_RE")" \
     || ! others="$(printf '%s\n' "$filtered" | without_lines -E "$SHORTLINK_CRON_RE")"; then
     log "WARNING: could not filter the crontab, so an unverified short-link '# fleet-audit' line cannot be ruled out"
     return 1
   fi
-  if [ "$filtered" != "$CRONTAB_TEXT" ]; then
-    removed="$(printf '%s\n' "$CRONTAB_TEXT" | LC_ALL=C grep -cE "$SHORTLINK_OWN_RE" || true)"
-    if write_crontab "$filtered"; then
+  if [ "$filtered" != "$CRONTAB_TEXT." ]; then
+    removed="$(printf '%s' "$CRONTAB_TEXT" | LC_ALL=C grep -cE "$SHORTLINK_OWN_RE" || true)"
+    if write_crontab "${filtered%.}"; then
       log "removed $removed unverified short-link '# fleet-audit' cron line(s) (superseded by $LABEL)"
     else
       log "WARNING: could not rewrite the crontab (${CRONTAB_ERR:-unknown error}) — the unverified short-link '# fleet-audit' line is STILL scheduled$(crontab_hint)"
@@ -498,15 +505,14 @@ PLIST
     # One atomic rewrite: drop any prior runner line (idempotent re-install, no
     # duplicates) and the unverified short-link line this replaces; keep every
     # other entry verbatim.
-    if ! kept="$(printf '%s\n' "$CRONTAB_TEXT" | without_lines 'fleet-collector-runner' | without_lines -E "$SHORTLINK_OWN_RE")"; then
+    if ! kept="$(printf '%s.\n' "$CRONTAB_TEXT" | without_lines 'fleet-collector-runner' | without_lines -E "$SHORTLINK_OWN_RE")"; then
       log "could not filter the crontab, nothing was written — daily audit NOT scheduled"
       return 1
     fi
-    if [ "$(printf '%s\n' "$CRONTAB_TEXT" | LC_ALL=C grep -cE "$SHORTLINK_OWN_RE" || true)" -gt 0 ]; then
+    if [ "$(printf '%s' "$CRONTAB_TEXT" | LC_ALL=C grep -cE "$SHORTLINK_OWN_RE" || true)" -gt 0 ]; then
       log "replacing the unverified short-link '# fleet-audit' cron line with $LABEL"
     fi
-    [ -z "$kept" ] || line="${kept}"$'\n'"${line}"
-    if ! write_crontab "$line"; then
+    if ! write_crontab "${kept%.}${line}"$'\n'; then
       log "failed to write crontab (${CRONTAB_ERR:-unknown error}) — daily audit NOT scheduled"
       return 1
     fi
@@ -525,10 +531,11 @@ uninstall_schedule() {
       return 1
     fi
     local kept
-    if ! kept="$(printf '%s\n' "$CRONTAB_TEXT" | without_lines 'fleet-collector-runner')"; then
+    if ! kept="$(printf '%s.\n' "$CRONTAB_TEXT" | without_lines 'fleet-collector-runner')"; then
       log "could not filter the crontab, nothing was written — any $LABEL cron line is STILL scheduled"
       return 1
     fi
+    kept="${kept%.}"
     if [ "$kept" = "$CRONTAB_TEXT" ]; then
       log "no cron job to remove"
     elif write_crontab "$kept"; then

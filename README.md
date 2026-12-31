@@ -656,7 +656,8 @@ or the `com.rh7.audit` LaunchAgent — is migrated by a plain re-run of `enroll`
 (no `--force`); `--install` removes that cron line exactly as `audit-device.sh`
 wrote it, and retires the legacy agent. An edited or hand-written
 `# fleet-audit` job with that host stays: `--install` and `enroll` then fail and
-give its line number, and you delete it with `crontab -e`.
+give its line number. With `crontab -e`, delete it if it runs the audit; if not,
+take the word `fleet-audit` out of it.
 
 One legacy heartbeat path survives: the `device sync --install` cron runs
 `heartbeat.sh` every 30 minutes, which posts role `workstation`. Remove it with
