@@ -169,8 +169,8 @@ writes() { [ -f "$1/crontab.writes" ] && wc -l < "$1/crontab.writes" | tr -d ' '
 
 echo ""
 echo "regex parity"
-re_runner="$(grep -m1 '^SHORTLINK_CRON_RE=' "$RUNNER_SRC")"
-re_enroll="$(grep -m1 '^SHORTLINK_CRON_RE=' "$ENROLL")"
+re_runner="$(grep '^SHORTLINK_[A-Z_]*=' "$RUNNER_SRC")"
+re_enroll="$(grep '^SHORTLINK_[A-Z_]*=' "$ENROLL")"
 check "enroll.sh and collector-runner.sh match the SAME short-link line" \
   "runner: $re_runner | enroll: $re_enroll" test -n "$re_runner" -a "$re_runner" = "$re_enroll"
 
