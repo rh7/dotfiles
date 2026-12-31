@@ -42,10 +42,13 @@ RUNNER_URL="https://config.rh7labs.com/collector-runner"
 RUNNER_RAW_FALLBACK="https://raw.githubusercontent.com/rh7/dotfiles/main/scripts/collector-runner.sh"
 LOCAL_RUNNER="$HOME/dotfiles/scripts/collector-runner.sh"
 LEGACY_AUDIT_LABEL="com.rh7.audit"
-# Keep both in sync with collector-runner.sh (the line it removes), and match under
+# Keep all in sync with collector-runner.sh (the line it removes), and match under
 # LC_ALL=C as it does: they are written for single bytes.
 SHORTLINK_SPACE=$'([[:space:]]|\xc2\x85|\xc2\xa0|\xe1\x9a\x80|\xe2\x80(\x80|\x81|\x82|\x83|\x84|\x85|\x86|\x87|\x88|\x89|\x8a|\xa8|\xa9|\xaf)|\xe2\x81\x9f|\xe3\x80\x80)*'
-SHORTLINK_CRON_RE='(^|[][:space:]!"#$%&'\''()*+,:;<=>?@\^`{|}~[_]|://)config\.rh7labs\.com/audit([][:space:]!"#$%&'\''()*+,:;<=>?@\^`{|}~[]|$).*#'"$SHORTLINK_SPACE"'fleet-audit'"$SHORTLINK_SPACE"'$'
+SHORTLINK_QUOTE='[\"'\'']'
+SHORTLINK_BEFORE='(^|[[:space:]$%&(),;<=>@`{|}]|://|[Hh][Tt][Tt][Pp][Ss]?:[/\"'\'']*/|[$][[:alnum:]_]+'"$SHORTLINK_QUOTE"')'"$SHORTLINK_QUOTE"'*'
+SHORTLINK_AFTER='('"$SHORTLINK_QUOTE"'*([[:space:]#$%&(),;<>?`{|}]|$)|\\[nrt])'
+SHORTLINK_CRON_RE="$SHORTLINK_BEFORE"'config\.rh7labs\.com/audit'"$SHORTLINK_AFTER"'.*#'"$SHORTLINK_SPACE"'fleet-audit'"$SHORTLINK_SPACE"'$'
 
 # One positional mode (run|--status|--force) plus an optional role. Role may come
 # from the environment (ROLE=server curl…|bash) or a flag (--role server); it's

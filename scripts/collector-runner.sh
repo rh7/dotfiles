@@ -279,15 +279,22 @@ resolve_self() {
 # cron line (including a clone-based `# fleet-audit` line) is ever touched.
 # The characters allowed right before and after the link are listed, not negated:
 # under LC_ALL=C (see without_lines) a negated class also matches the bytes of an
-# "é", and `/auditéx` would count as this link. The list is every ASCII sign but
-# `-`, `.` and `/` (and `_` after the link), and means the same in every locale.
-# No `/`: `/audit/health` or a file in `/srv/config.rh7labs.com/audit` is somebody
-# else's job. Before the link a `/` counts only as part of `://`.
+# "é", and `/auditéx` would count as this link. Listed are the signs at which the
+# shell, cron (`%`) or curl can start or end an address, the same in every locale.
+# Any other sign makes it another address or file, and so somebody else's job:
+# `/audit/health`, `/audit:x`, `/srv/config.rh7labs.com/audit`. Before the link a `/`
+# counts only as part of `://`, or after `http(s):`, where curl takes one to three.
+# A quote or backslash does not end a shell word: `"…/audit"/health` is one address.
+# So those are skipped and the character next to them decides. Two exceptions: the
+# value of `$P"config…"` is unknown and may be `https://`, and `\n` ends a printf line.
 # Around the marker any space counts, also the Unicode ones (no-break, em, …).
 # Under LC_ALL=C [[:space:]] is ASCII only, so SHORTLINK_SPACE adds their bytes: a
 # job missed here would go on running unverified code after a "successful" install.
 SHORTLINK_SPACE=$'([[:space:]]|\xc2\x85|\xc2\xa0|\xe1\x9a\x80|\xe2\x80(\x80|\x81|\x82|\x83|\x84|\x85|\x86|\x87|\x88|\x89|\x8a|\xa8|\xa9|\xaf)|\xe2\x81\x9f|\xe3\x80\x80)*'
-SHORTLINK_CRON_RE='(^|[][:space:]!"#$%&'\''()*+,:;<=>?@\^`{|}~[_]|://)config\.rh7labs\.com/audit([][:space:]!"#$%&'\''()*+,:;<=>?@\^`{|}~[]|$).*#'"$SHORTLINK_SPACE"'fleet-audit'"$SHORTLINK_SPACE"'$'
+SHORTLINK_QUOTE='[\"'\'']'
+SHORTLINK_BEFORE='(^|[[:space:]$%&(),;<=>@`{|}]|://|[Hh][Tt][Tt][Pp][Ss]?:[/\"'\'']*/|[$][[:alnum:]_]+'"$SHORTLINK_QUOTE"')'"$SHORTLINK_QUOTE"'*'
+SHORTLINK_AFTER='('"$SHORTLINK_QUOTE"'*([[:space:]#$%&(),;<>?`{|}]|$)|\\[nrt])'
+SHORTLINK_CRON_RE="$SHORTLINK_BEFORE"'config\.rh7labs\.com/audit'"$SHORTLINK_AFTER"'.*#'"$SHORTLINK_SPACE"'fleet-audit'"$SHORTLINK_SPACE"'$'
 LEGACY_AUDIT_LABEL="com.rh7.audit"
 
 # read_crontab — sets CRONTAB_TEXT. Returns 0 when the crontab was read (an

@@ -285,6 +285,12 @@ done >> "$W/keep"
 for u in https://config.rh7labs.com/audit/{,health,health?x=1} config.rh7labs.com/audit/health /srv/config.rh7labs.com/audit; do
   for s in ' ' $'\342\200\203' $'\302\240'; do printf '24 8 * * * fetch "%s" #%sfleet-audit\n' "$u" "$s"; done
 done >> "$W/keep"
+# A quote does not end a shell word: these are other addresses and files too.
+for u in '"https://config.rh7labs.com/audit"/health' "'https://config.rh7labs.com/audit'x" 'https://config.rh7labs.com/audit\/health' \
+  '\"https://config.rh7labs.com/audit\"/health' '/srv/"config.rh7labs.com/audit"' "'/srv/'config.rh7labs.com/audit" 'my"config.rh7labs.com/audit"' 'host:/config.rh7labs.com/audit' \
+  {host:,x+,_}config.rh7labs.com/audit https://config.rh7labs.com/audit{:x,=x,+x,@x,~x}; do
+  for s in ' ' $'\342\200\203' $'\302\240'; do printf '24 8 * * * fetch %s #%sfleet-audit\n' "$u" "$s"; done
+done >> "$W/keep"
 kept="$(wc -l < "$W/keep" | tr -d ' ')"
 for l in C C.UTF-8; do
   retire 'cat "$W/keep" > "$W/tab"; echo "$SHORT" >> "$W/tab"; export LC_ALL=$l'
@@ -311,9 +317,13 @@ for l in C C.UTF-8; do
   done
   unset LC_ALL
 done
-for u in '"https://config.rh7labs.com/audit"' "'config.rh7labs.com/audit'" 'https://config.rh7labs.com/audit?x=1' 'config.rh7labs.com/audit|sh' 'https://config.rh7labs.com/audit;' '$(curl config.rh7labs.com/audit)'; do
+# curl takes one to three slashes after the scheme, and the shell drops the quotes.
+for u in '"https://config.rh7labs.com/audit"' "'config.rh7labs.com/audit'" 'https://config.rh7labs.com/audit?x=1' 'config.rh7labs.com/audit|sh' 'https://config.rh7labs.com/audit;' '$(curl config.rh7labs.com/audit)' \
+  'https:///config.rh7labs.com/audit' 'https:/config.rh7labs.com/audit' 'HTTPS:///"config.rh7labs.com/audit"' '"https:"//config.rh7labs.com/audit' '"config.rh7labs.com/audit"|sh' '\"config.rh7labs.com/audit\"' '$P"config.rh7labs.com/audit"' 'config.rh7labs.com/audit\n'; do
   retire 'printf "%s\n%s\n" "$MINE" "1 8 * * * curl $u # fleet-audit" > "$W/tab"'
   check "short-link clean-up: $u goes" "$(cat "$W/tab")/$RC" "$MINE/0"
+  reset; printf '%s\n%s\n' "$MINE" "1 8 * * * curl $u # fleet-audit" > "$W/tab"
+  check "enroll: $u is seen" "$(enroll_sees)" "unverified short-link"
 done
 retire 'echo "echo \"$NEW\" >> tab" > "$W/after-read"'
 check "short-link clean-up, crontab edited meanwhile: nothing written, warns" "$(wrote)/$RC/$(grep -c WARNING <<<"$OUT")" no/1/1
