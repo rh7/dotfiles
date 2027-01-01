@@ -656,6 +656,13 @@ or the `com.rh7.audit` LaunchAgent — is migrated by a plain re-run of `enroll`
 (no `--force`); `--install` removes that cron line (only it) and retires the
 legacy agent.
 
+`--install` and `--uninstall` check before they rewrite the crontab, so that other
+jobs stay. They stop, change nothing and say why when it cannot be read, when the
+listing looks incomplete, when it changed meanwhile, or while a `crontab -e` is
+open: close that and run them again. On a Mac only root can confirm that the
+listing is complete, so there a short-link line usually has to be deleted by hand
+with `crontab -e`.
+
 One legacy heartbeat path survives: the `device sync --install` cron runs
 `heartbeat.sh` every 30 minutes, which posts role `workstation`. Remove it with
 `./scripts/device sync --uninstall` wherever it is installed (`crontab -l |

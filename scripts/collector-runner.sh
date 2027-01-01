@@ -286,16 +286,136 @@ LEGACY_AUDIT_LABEL="com.rh7.audit"
 # crontab would clobber every existing line, and on macOS 15+ crontab is blocked
 # by TCC unless the caller has Full Disk Access (why audit-device.sh schedules a
 # LaunchAgent there) — "unreadable" must never read as "no short-link line".
+# The error is asked for in a second call, so a good read returns at once: that
+# keeps the gap between the last read and the write in write_crontab short.
+# The text keeps its blank lines at the end: BusyBox reads them as part of a last
+# job that ends in backslashes. $(...) would drop them, so each one that holds
+# crontab text ends in a dot, which is taken off again.
 CRONTAB_TEXT=""; CRONTAB_ERR=""
 read_crontab() {
-  local errf rc=0
-  errf="$(mktemp)"
-  CRONTAB_TEXT="$(crontab -l 2>"$errf")" || rc=$?
-  CRONTAB_ERR="$(head -c 300 "$errf")"; rm -f "$errf"
-  [ "$rc" -eq 0 ] && return 0
-  case "$CRONTAB_ERR" in *"no crontab"*) CRONTAB_TEXT=""; return 0 ;; esac
+  CRONTAB_ERR=""
+  if CRONTAB_TEXT="$(crontab -l 2>/dev/null && echo .)"; then
+    CRONTAB_TEXT="${CRONTAB_TEXT%.}"
+    case "$CRONTAB_TEXT" in ""|*$'\n') ;; *) CRONTAB_TEXT="$CRONTAB_TEXT"$'\n' ;; esac
+    return 0
+  fi
+  CRONTAB_TEXT=""
+  CRONTAB_ERR="$(crontab -l 2>&1 >/dev/null | head -c 300)" || true
+  case "$CRONTAB_ERR" in
+    "no crontab for "*|"crontab: no crontab for "*) return 0 ;;        # cronie, Debian, macOS
+    "crontab: can't open '"*"': No such file or directory") return 0 ;; # BusyBox
+  esac
   return 1
 }
+
+# without_lines <grep arguments> — stdin without the matching lines. Fails when
+# grep did (exit 2 or more); exit 1 only means that no line is left. LC_ALL=C: in
+# a UTF-8 locale GNU grep drops lines with other bytes in them and still exits 0.
+without_lines() {
+  local rc=0
+  LC_ALL=C grep -v "$@" || rc=$?
+  [ "$rc" -le 1 ]
+}
+
+# write_crontab <text> — replaces the crontab that read_crontab last read. Reads
+# it again first and writes nothing when that fails or the text is not the same:
+# somebody saved an edit, or one of the reads was cut short. crontab(1) has no
+# lock, so an edit saved between this last read and the write is still lost.
+write_crontab() {
+  local before="$CRONTAB_TEXT"
+  read_crontab || return 1
+  if [ "$CRONTAB_TEXT" != "$before" ]; then
+    CRONTAB_ERR="it changed in the meantime, nothing was written; run this again"
+    return 1
+  fi
+  printf '%s' "$1" | crontab -
+}
+
+# RUNNER_OWN_RE is the one whole line --install writes, and the only runner line that
+# is ever replaced or removed. The path may hold anything except blanks and the
+# characters that end a command or mean something else to cron or the shell, so a
+# second command on the line makes it somebody else's. Match it under LC_ALL=C.
+RUNNER_OWN_RE='^([0-9]|[12][0-9]) 8 \* \* \* bash /([^[:space:];&|<>()$`\%]*/)?collector-runner\.sh # fleet-collector-runner$'
+
+# report_kept_lines <crontab text> — gives the line numbers (not the text, which can
+# hold secrets) of kept lines that mention the runner without being its job.
+report_kept_lines() {
+  local lines
+  lines="$(printf '%s' "$1" | LC_ALL=C grep -nF 'fleet-collector-runner' | cut -d: -f1 | paste -sd ' ' -)" || true
+  [ -z "$lines" ] || log "NOTE: kept line(s) $lines of \`crontab -l\`: they mention fleet-collector-runner, but are not the job this tool writes. If one of them runs the audit, delete it with \`crontab -e\`"
+}
+
+# macOS: crontab -l ends with exit 0 when it cannot read its file to the end (it takes
+# a read error for the end of the file), and it does so every time, so no number of
+# equal listings proves that one is complete. Only the file itself does: cat reports
+# read errors. crontab -l leaves out up to three comment lines at the very top, where
+# crontab(1) puts its own.
+CRON_TABS="${COLLECTOR_CRON_TABS:-/usr/lib/cron/tabs}"
+listing_is_complete() {
+  local file
+  file="$(cat "$CRON_TABS/$(id -un)" 2>/dev/null && echo .)" || return 1
+  file="$(printf '%s\n' "$file" | LC_ALL=C awk '!body && NR <= 3 && /^#/ { next } { body = 1; print }')"
+  [ "$file" = "$CRONTAB_TEXT." ]
+}
+
+# crontab_sessions — pids of running crontab(1) processes other than listings: an
+# open `crontab -e` above all. Fails when ps does.
+crontab_sessions() {
+  # shellcheck disable=SC2009 # pgrep cannot tell crontab -e from crontab -l
+  ps -A -o pid= -o args= | awk '{ n = split($2, p, "/") } p[n] == "crontab" && !/ -l( |$)/ { print $1 }' | paste -sd ' ' -
+}
+
+# rewrite_crontab <text> — the only way this script writes a crontab. Call it after
+# read_crontab. Returns 0 only when the new text reads back exactly; otherwise
+# CRONTAB_ERR says why, and the status is 2 when macOS cannot prove that the listing
+# is complete (then the user has to remove the line by hand).
+#
+# crontab(1) has no lock, and reading back cannot show an edit that the write itself
+# replaced. So look for an open `crontab -e` first, then read again, then write: an
+# edit by hand keeps its crontab process open far longer than that takes. What is left
+# is another PROGRAM that starts and finishes a crontab write within those few
+# milliseconds. On Linux a listing that is cut short the same way every time, exactly
+# after a line end, cannot be seen either: users cannot read the file there.
+rewrite_crontab() {
+  local seen sessions
+  if [ "$OS" = "Darwin" ] && ! listing_is_complete; then
+    CRONTAB_ERR="the crontab file does not confirm that \`crontab -l\` listed every job (macOS lets only root read it), and a rewrite would delete the missing ones, so nothing was written"
+    return 2
+  fi
+  # The raw text this time: read_crontab adds a missing line end, and crontab(1) does
+  # not accept a file without one, so a listing without one was cut short.
+  seen="$(crontab -l 2>/dev/null && echo .)" || seen=""
+  if [ "${seen%.}" != "$CRONTAB_TEXT" ]; then
+    CRONTAB_ERR="it changed in the meantime or its last line is cut off, nothing was written; check \`crontab -l\` and run this again"
+    return 1
+  fi
+  if ! sessions="$(crontab_sessions)"; then
+    CRONTAB_ERR="cannot list processes with ps, so an open \`crontab -e\` cannot be ruled out; nothing was written"
+    return 1
+  fi
+  if [ -n "$sessions" ]; then
+    CRONTAB_ERR="somebody is editing a crontab (process $sessions), nothing was written; close that editor and run this again"
+    return 1
+  fi
+  if ! write_crontab "$1"; then
+    CRONTAB_ERR="${CRONTAB_ERR:-crontab did not accept the new text}"
+    return 1
+  fi
+  if ! read_crontab || [ "$CRONTAB_TEXT" != "$1" ]; then
+    CRONTAB_ERR="it does not read back as it was written: it was changed right afterwards, or the write failed; check \`crontab -l\`"
+    return 1
+  fi
+}
+
+# stdin without the short-link lines. In the caller's locale, unlike without_lines:
+# under LC_ALL=C the pattern would also take /audit followed by a non-ASCII letter.
+# -a keeps lines whose bytes are not valid in that locale.
+without_shortlink() {
+  local rc=0
+  grep -avE "$SHORTLINK_CRON_RE" || rc=$?
+  [ "$rc" -le 1 ]
+}
+
 crontab_hint() {
   [ "$OS" = "Darwin" ] || return 0
   printf '%s' " — macOS blocks crontab without Full Disk Access: grant it to this terminal (System Settings → Privacy & Security → Full Disk Access) and re-run, or delete the '# fleet-audit' line by hand with \`crontab -e\`"
@@ -326,15 +446,18 @@ retire_legacy_schedules() {
     log "WARNING: cannot read the crontab (${CRONTAB_ERR:-unknown error}), so an unverified short-link '# fleet-audit' line cannot be ruled out$(crontab_hint)"
     return 1
   fi
-  removed="$(printf '%s\n' "$CRONTAB_TEXT" | grep -cE "$SHORTLINK_CRON_RE" || true)"
-  if [ "${removed:-0}" -gt 0 ]; then
-    filtered="$(printf '%s\n' "$CRONTAB_TEXT" | grep -vE "$SHORTLINK_CRON_RE" || true)"
-    if printf '%s\n' "$filtered" | crontab -; then
-      log "removed $removed unverified short-link '# fleet-audit' cron line(s) (superseded by $LABEL)"
-    else
-      log "WARNING: could not rewrite the crontab — the unverified short-link '# fleet-audit' line is STILL scheduled$(crontab_hint)"
-      rc=1
-    fi
+  if ! filtered="$(printf '%s.\n' "$CRONTAB_TEXT" | without_shortlink)"; then
+    log "WARNING: could not filter the crontab, so an unverified short-link '# fleet-audit' line cannot be ruled out"
+    return 1
+  fi
+  if [ "$filtered" != "$CRONTAB_TEXT." ]; then
+    removed="$(printf '%s' "$CRONTAB_TEXT" | grep -acE "$SHORTLINK_CRON_RE" || true)"
+    rewrite_crontab "${filtered%.}" || rc=$?
+    case "$rc" in
+      0) log "removed $removed unverified short-link '# fleet-audit' cron line(s) (superseded by $LABEL)" ;;
+      2) log "WARNING: the unverified short-link '# fleet-audit' line is STILL scheduled: $CRONTAB_ERR. Delete that line by hand with \`crontab -e\`, then run this again" ;;
+      *) log "WARNING: could not rewrite the crontab ($CRONTAB_ERR) — the unverified short-link '# fleet-audit' line is STILL scheduled$(crontab_hint)" ;;
+    esac
   fi
   return "$rc"
 }
@@ -449,26 +572,34 @@ PLIST
       log "cron is not installed — daily audit NOT scheduled (e.g. sudo apt-get install -y cron && sudo systemctl enable --now cron)"
       return 1
     fi
-    local min=$(( RANDOM % 30 )) current kept line
+    local min=$(( RANDOM % 30 )) kept line
     line="${min} 8 * * * bash ${self} # fleet-collector-runner"
+    # Never write a line that the next --install would not know as its own.
+    if ! printf '%s\n' "$line" | LC_ALL=C grep -qE "$RUNNER_OWN_RE"; then
+      log "cron cannot run the runner from this path: $self — daily audit NOT scheduled"
+      return 1
+    fi
     # Never rewrite a crontab we could not read: that would drop every line in it.
     if ! read_crontab; then
       log "REFUSING to rewrite an unreadable crontab (${CRONTAB_ERR:-unknown error}) — daily audit NOT scheduled"
       return 1
     fi
-    current="$CRONTAB_TEXT"
     # One atomic rewrite: drop any prior runner line (idempotent re-install, no
     # duplicates) and the unverified short-link line this replaces; keep every
-    # other entry verbatim. `|| true`: grep finding nothing exits 1, which under
-    # `set -euo pipefail` would abort before anything is written.
-    kept="$(printf '%s\n' "$current" | grep -v 'fleet-collector-runner' | grep -vE "$SHORTLINK_CRON_RE" || true)"
-    if [ "$(printf '%s\n' "$current" | grep -cE "$SHORTLINK_CRON_RE" || true)" -gt 0 ]; then
-      log "replacing the unverified short-link '# fleet-audit' cron line with $LABEL"
-    fi
-    if ! { [ -n "$kept" ] && printf '%s\n' "$kept"; printf '%s\n' "$line"; } | crontab -; then
-      log "failed to write crontab — daily audit NOT scheduled"
+    # other entry verbatim.
+    if ! kept="$(printf '%s.\n' "$CRONTAB_TEXT" | without_lines -E "$RUNNER_OWN_RE" | without_shortlink)"; then
+      log "could not filter the crontab, nothing was written — daily audit NOT scheduled"
       return 1
     fi
+    kept="${kept%.}"
+    if [ "$(printf '%s' "$CRONTAB_TEXT" | grep -acE "$SHORTLINK_CRON_RE" || true)" -gt 0 ]; then
+      log "replacing the unverified short-link '# fleet-audit' cron line with $LABEL"
+    fi
+    if ! rewrite_crontab "${kept}${line}"$'\n'; then
+      log "could not update the crontab ($CRONTAB_ERR) — daily audit NOT confirmed as scheduled"
+      return 1
+    fi
+    report_kept_lines "$kept"
     log "installed cron (daily 8:$(printf '%02d' "$min"))"
   fi
   retire_legacy_schedules
@@ -478,7 +609,26 @@ uninstall_schedule() {
   if [ "$OS" = "Darwin" ]; then
     launchctl unload "$PLIST" 2>/dev/null || true; rm -f "$PLIST"; log "removed LaunchAgent $LABEL"
   else
-    (crontab -l 2>/dev/null | grep -v 'fleet-collector-runner' | crontab -) || true; log "removed cron"
+    command -v crontab >/dev/null 2>&1 || { log "no cron job to remove"; return 0; }
+    if ! read_crontab; then
+      log "REFUSING to rewrite an unreadable crontab (${CRONTAB_ERR:-unknown error}) — any $LABEL cron line is STILL scheduled"
+      return 1
+    fi
+    local kept
+    if ! kept="$(printf '%s.\n' "$CRONTAB_TEXT" | without_lines -E "$RUNNER_OWN_RE")"; then
+      log "could not filter the crontab, nothing was written — any $LABEL cron line is STILL scheduled"
+      return 1
+    fi
+    kept="${kept%.}"
+    if [ "$kept" = "$CRONTAB_TEXT" ]; then
+      log "no cron job to remove"
+    elif rewrite_crontab "$kept"; then
+      log "removed cron"
+    else
+      log "could not update the crontab ($CRONTAB_ERR) — the $LABEL cron line may STILL be scheduled"
+      return 1
+    fi
+    report_kept_lines "$kept"
   fi
 }
 
