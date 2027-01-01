@@ -411,7 +411,8 @@ in (`services.rh7.fleetAudit.scheduler = "system-daemon"`,
 host without either: `./scripts/collector-runner.sh --install` once
 (idempotent; it also removes the legacy unverified short-link `# fleet-audit`
 cron line — no other cron line — and retires a legacy `com.rh7.audit`
-LaunchAgent). A legacy `auto-sync.sh` heartbeat cron goes with `./scripts/device
+LaunchAgent; on a Mac it usually asks you to delete that cron line by hand).
+A legacy `auto-sync.sh` heartbeat cron goes with `./scripts/device
 sync --uninstall`. Non-nix devices (Mac or Linux, clone or not) enrol — or
 migrate off a legacy schedule — with the same
 `curl -fsSL https://config.rh7labs.com/enroll | bash`: it runs one gated audit

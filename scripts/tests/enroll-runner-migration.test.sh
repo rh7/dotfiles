@@ -56,6 +56,8 @@ cat > "$BIN/tailscale" <<'EOF'
 #!/usr/bin/env bash
 echo '{"BackendState":"Running"}'
 EOF
+# ps: no `crontab -e` is open, whatever the host of this test is doing.
+printf '#!/usr/bin/env bash\necho "1 /sbin/init"\n' > "$BIN/ps"
 # crontab: a file. Every write is counted in $CRONTAB_FILE.writes. A
 # $CRONTAB_FILE.deny-read / .deny-write marker models macOS TCC refusing crontab
 # to a caller without Full Disk Access.
@@ -141,6 +143,9 @@ new_home() {
   : > "$h/curl.log"; : > "$h/lc/calls.log"
   printf '%s\n' "$h"
 }
+# readable_tab <home> — a Mac account that can read its crontab file (root), which
+# --install needs as proof that `crontab -l` listed everything
+readable_tab() { mkdir -p "$1/tabs"; ln -s "$1/crontab" "$1/tabs/$(id -un)"; }
 # sandbox_env <home> <os> -> env assignments shared by every invocation
 sandbox_env() {
   printf '%s\n' "HOME=$1" "STUB_OS=$2" "PATH=$BIN:$PATH" "TMPDIR=$1/tmp" \
@@ -149,7 +154,8 @@ sandbox_env() {
     "CONFIG_SERVICE_URL=http://stub-config:3456" \
     "CONFIG_SERVICE_PIN_SYSTEM=$1/no-pin" "XDG_CONFIG_HOME=$1/.config" \
     "COLLECTOR_SYSTEM_DAEMON_PLIST=$1/sysd/com.rh7.collector-runner.plist" \
-    "COLLECTOR_LAUNCHD_DAEMON_PLIST=$1/libd/com.rh7.collector-runner.plist"
+    "COLLECTOR_LAUNCHD_DAEMON_PLIST=$1/libd/com.rh7.collector-runner.plist" \
+    "COLLECTOR_CRON_TABS=$1/tabs"
 }
 # runner_install <home> <os>  — the runner from its on-disk path (clone-style)
 runner_install() {
@@ -205,7 +211,7 @@ echo ""
 echo "collector-runner --install (macOS): legacy schedules retired"
 H="$(new_home mac-legacy)"
 echo legacy > "$H/Library/LaunchAgents/com.rh7.audit.plist"; touch "$H/lc/com.rh7.audit"
-printf '%s\n' "$UNRELATED_1" "$SHORTLINK" > "$H/crontab"
+printf '%s\n' "$UNRELATED_1" "$SHORTLINK" > "$H/crontab"; readable_tab "$H"
 runner_install "$H" Darwin
 check "install succeeds" "rc=$RC out: $OUT" test "$RC" -eq 0
 check "runner LaunchAgent bootstrapped" "calls: $(cat "$H/lc/calls.log")" test -f "$H/lc/com.rh7.collector-runner"
@@ -221,7 +227,7 @@ runner_install "$H" Darwin
 check "no legacy schedule: crontab is never rewritten" "writes: $(writes "$H")" test "$(writes "$H")" -eq 0
 
 H="$(new_home mac-tcc-write)"
-printf '%s\n' "$SHORTLINK" > "$H/crontab"; touch "$H/crontab.deny-write"
+printf '%s\n' "$SHORTLINK" > "$H/crontab"; touch "$H/crontab.deny-write"; readable_tab "$H"
 runner_install "$H" Darwin
 check "TCC blocks the crontab rewrite: --install fails loud" "rc=$RC out: $OUT" test "$RC" -ne 0
 check "…and says the short-link line is still scheduled + Full Disk Access" "out: $OUT" \
@@ -404,7 +410,7 @@ check "reports Done" "out: $OUT" grep -q "Done." <<<"$OUT"
 echo ""
 echo "enroll (macOS): short-link cron that TCC will not let us remove fails loud"
 H="$(new_home enroll-mac-tcc)"
-printf '%s\n' "$SHORTLINK" > "$H/crontab"; touch "$H/crontab.deny-write"
+printf '%s\n' "$SHORTLINK" > "$H/crontab"; touch "$H/crontab.deny-write"; readable_tab "$H"
 enroll "$H" Darwin
 check "exits non-zero (never a false 'enrolled')" "rc=$RC out: $OUT" test "$RC" -ne 0
 check "names what is still present + the Full Disk Access fix" "out: $OUT" \
