@@ -1322,10 +1322,8 @@ if gen: result['current_generation'] = gen.strip()
 hm_gen = run('home-manager generations 2>/dev/null | head -1')
 if hm_gen: result['home_manager_generation'] = hm_gen.strip()
 
-# Nix channels or flake inputs
-channels = run('nix-channel --list 2>/dev/null')
-if channels:
-    result['channels'] = [{'name': l.split()[0], 'url': l.split()[1]} for l in channels.split('\n') if len(l.split()) >= 2]
+# Nix channels are not collected: their addresses can carry a token and nothing
+# reads them (rh7/dotfiles#181).
 
 # Flake lock info (if flake.nix exists in dotfiles)
 for flake_dir in [os.path.expanduser('~/dotfiles'), os.path.expanduser('~/.config/nix-darwin')]:
@@ -1750,7 +1748,11 @@ if platform.system() == 'Darwin':
         agents = []
         for f in os.listdir(agent_dir):
             if f.endswith('.plist'):
-                content = run(f'defaults read {os.path.join(agent_dir, f)} 2>/dev/null')
+                # No shell here: a file name can contain shell syntax (rh7/dotfiles#188).
+                try:
+                    content = subprocess.run(['defaults', 'read', os.path.join(agent_dir, f)],
+                                             capture_output=True, text=True, errors='replace', timeout=5).stdout
+                except Exception: content = ''
                 if 'StartInterval' in content or 'StartCalendarInterval' in content:
                     agents.append(f.replace('.plist', ''))
         if agents: result['launchd_scheduled_agents'] = agents
@@ -2065,11 +2067,19 @@ if os.path.isfile(zshrc):
     match = re.search(r'plugins=\(([^)]+)\)', content)
     if match:
         result['zsh_plugins'] = match.group(1).split()
-    # zinit/zplug
+    # zinit/zplug. A plugin source can be an address with a token in it
+    # (rh7/dotfiles#181): owner/repo is sent as it is, of an address only the
+    # last path part (the plugin name), and of anything else nothing.
+    def plugin_name(source):
+        source = source.strip('\'\";')
+        if re.fullmatch(r'[\w.-]+/[\w.-]+', source, re.A): return source
+        m = re.fullmatch(r'(?:[\w+.-]+://[^/?#\s]+/|[^/?#@:\s]+@[^/?#@:\s]+:)'  # https://host/ or git@host:
+                         r'(?:[^?#@\s]*/)?([\w.-]+?)(?:\.git)?/?(?:[?#][^@]*)?', source, re.A)
+        return m.group(1) if m else '(source withheld)'
     zinit = re.findall(r'zinit\s+(?:light|load)\s+(\S+)', content)
-    if zinit: result['zinit_plugins'] = zinit
+    if zinit: result['zinit_plugins'] = [plugin_name(s) for s in zinit]
     zplug = re.findall(r'zplug\s+[\"\\'](\S+)[\"\\']', content)
-    if zplug: result['zplug_plugins'] = zplug
+    if zplug: result['zplug_plugins'] = [plugin_name(s) for s in zplug]
 
 # Starship config exists
 if os.path.isfile(os.path.expanduser('~/.config/starship.toml')):
