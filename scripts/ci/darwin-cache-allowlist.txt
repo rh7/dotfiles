@@ -35,3 +35,47 @@ home-manager-agent-domains
 # nix-darwin security.pki: `cat` of the nss-cacert bundle plus any configured
 # certificates — configuration-specific, one shell line.
 ca-certificates.crt
+
+# OllamaProxy (modules/darwin/ollama-proxy, hosts that enable it): a package of
+# this flake, not nixpkgs, so Hydra never builds it. One small `dotnet build`
+# against the cached -bin SDK; its NuGet packages are fixed-output fetches.
+# About a minute.
+ollama-proxy-*
+# Its inputs Hydra does not hold for aarch64-darwin: each NuGet package the
+# build restores is a fixed-output download unzipped into a directory, and
+# dotnet-hook copies one setup-hook file. No compiler runs. One line per
+# pname, any version; keep in step with deps.json.
+# deps.json:
+Microsoft.Build.Tasks.Git-*
+Microsoft.Extensions.AmbientMetadata.Application-*
+Microsoft.Extensions.Compliance.Abstractions-*
+Microsoft.Extensions.DependencyInjection.AutoActivation-*
+Microsoft.Extensions.Diagnostics.ExceptionSummarization-*
+Microsoft.Extensions.Hosting.WindowsServices-*
+Microsoft.Extensions.Http.Diagnostics-*
+Microsoft.Extensions.Http.Resilience-*
+Microsoft.Extensions.Resilience-*
+Microsoft.Extensions.Telemetry-*
+Microsoft.Extensions.Telemetry.Abstractions-*
+Microsoft.SourceLink.Common-*
+Microsoft.SourceLink.GitHub-*
+MinVer-*
+Polly.Core-*
+Polly.Extensions-*
+Polly.RateLimiting-*
+System.IO.Hashing-*
+System.ServiceProcess.ServiceController-*
+# the SDK's own packs (runtime, apphost, ILLink, ILCompiler):
+Microsoft.AspNetCore.App.Ref-*
+Microsoft.AspNetCore.App.Runtime.osx-arm64-*
+Microsoft.NETCore.App.Ref-*
+Microsoft.NETCore.App.Runtime.osx-arm64-*
+Microsoft.NETCore.App.Runtime.NativeAOT.osx-arm64-*
+Microsoft.NETCore.App.Host.osx-arm64-*
+Microsoft.NETCore.App.Crossgen2.osx-arm64-*
+Microsoft.NETCore.DotNetAppHost-*
+Microsoft.NET.ILLink.Tasks-*
+Microsoft.DotNet.ILCompiler-*
+runtime.osx-arm64.Microsoft.DotNet.ILCompiler-*
+runtime.osx-arm64.Microsoft.NETCore.DotNetAppHost-*
+dotnet-hook
