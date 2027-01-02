@@ -123,4 +123,4 @@ PY
 fi
 
 command -v opencode >/dev/null || echo "opencode not installed: brew install opencode, or npm i -g opencode-ai"
-echo "done: run 'opencode' (default model litellm/spark-flashnext-think)"
+echo "done: run 'opencode' (default model litellm/think)"

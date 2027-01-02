@@ -31,7 +31,7 @@ import json, sys
 c = json.load(open(sys.argv[1]))
 assert c["update"] == "disable" and c["old"] is True
 assert "mine" in c["provider"] and "litellm" in c["provider"]
-assert c["model"] == "litellm/spark-flashnext-think"
+assert c["model"] == "litellm/think"
 PY
 ls "$dir"/opencode.json.bak-* >/dev/null 2>&1 && grep -q '"old"' "$dir"/opencode.json.bak-* && ok "old config backed up" || bad "no backup of old config"
 [ "$(cat "$dir/litellm.key")" = "existing-key" ] && ok "existing key kept" || bad "existing key replaced"

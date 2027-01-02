@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "litellm/spark-flashnext-think",
+  "model": "litellm/think",
   "small_model": "litellm/studio-fast-local",
   "provider": {
     "litellm": {
@@ -11,6 +11,18 @@
         "apiKey": "{file:~/.config/opencode/litellm.key}"
       },
       "models": {
+        "think": {
+          "name": "Flash-Next 125B (thinking; Spark, Studio fallback)",
+          "tool_call": true,
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 240000, "output": 32768 }
+        },
+        "long-context": {
+          "name": "Flash-Next 125B (long context, no thinking; Spark, Studio fallback)",
+          "tool_call": true,
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 240000, "output": 32768 }
+        },
         "spark-flashnext-think": {
           "name": "Spark Flash-Next 125B (thinking)",
           "tool_call": true,
