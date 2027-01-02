@@ -169,8 +169,8 @@ writes() { [ -f "$1/crontab.writes" ] && wc -l < "$1/crontab.writes" | tr -d ' '
 
 echo ""
 echo "regex parity"
-re_runner="$(grep -m1 '^SHORTLINK_CRON_RE=' "$RUNNER_SRC")"
-re_enroll="$(grep -m1 '^SHORTLINK_CRON_RE=' "$ENROLL")"
+re_runner="$(grep '^SHORTLINK_CRON_RE=' "$RUNNER_SRC")"
+re_enroll="$(grep '^SHORTLINK_CRON_RE=' "$ENROLL")"
 check "enroll.sh and collector-runner.sh match the SAME short-link line" \
   "runner: $re_runner | enroll: $re_enroll" test -n "$re_runner" -a "$re_runner" = "$re_enroll"
 
@@ -367,6 +367,17 @@ check "exits 0" "rc=$RC out: $OUT" test "$RC" -eq 0
 check "does not call it healthy" "out: $OUT" bash -c "! grep -q 'Already enrolled and healthy' <<<\"\$1\"" _ "$OUT"
 check "short-link line removed" "crontab: $(cat "$H/crontab")" lacks_line "$H" "$SHORTLINK"
 check "exactly one runner line" "crontab: $(cat "$H/crontab")" test "$(runner_lines "$H")" -eq 1
+
+echo ""
+echo "enroll (Linux): a short-link job somebody edited stays, and enroll fails"
+H="$(new_home enroll-edited)"
+EDITED='17 9 * * * curl -fsSL https://config.rh7labs.com/audit | bash # fleet-audit'
+printf '%s\n' "$UNRELATED_1" "$EDITED" > "$H/crontab"
+enroll "$H" Linux
+check "exits non-zero" "rc=$RC out: $OUT" test "$RC" -ne 0
+check "the edited job is kept" "crontab: $(cat "$H/crontab")" has_line "$H" "$EDITED"
+check "says which line it is" "out: $OUT" grep -qF 'line(s) 2 of `crontab -l`' <<<"$OUT"
+check "the verified runner is installed regardless" "crontab: $(cat "$H/crontab")" test "$(runner_lines "$H")" -eq 1
 
 echo ""
 echo "enroll (Linux, with a clone): schedules the clone's runner"

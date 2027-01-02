@@ -57,7 +57,7 @@ EOF
 # line; never let a test read (or rewrite) the real user's crontab.
 cat > "$TMP/bin/crontab" <<'EOF'
 #!/usr/bin/env bash
-[ "${1:-}" = "-l" ] && { echo "no crontab" >&2; exit 1; }
+[ "${1:-}" = "-l" ] && { echo "no crontab for tester" >&2; exit 1; }
 echo "unexpected crontab write in test" >&2; exit 1
 EOF
 chmod +x "$TMP/bin/uname" "$TMP/bin/launchctl" "$TMP/bin/crontab"

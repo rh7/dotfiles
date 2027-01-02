@@ -42,8 +42,8 @@ RUNNER_URL="https://config.rh7labs.com/collector-runner"
 RUNNER_RAW_FALLBACK="https://raw.githubusercontent.com/rh7/dotfiles/main/scripts/collector-runner.sh"
 LOCAL_RUNNER="$HOME/dotfiles/scripts/collector-runner.sh"
 LEGACY_AUDIT_LABEL="com.rh7.audit"
-# Keep in sync with SHORTLINK_CRON_RE in collector-runner.sh (the line it removes).
-SHORTLINK_CRON_RE='(^|[^[:alnum:].-])(https?://)?config\.rh7labs\.com/audit([^[:alnum:]_.-]|$).*#[[:space:]]*fleet-audit([[:space:]]*$)'
+# Same as in collector-runner.sh, which explains it; match under LC_ALL=C.
+SHORTLINK_CRON_RE='(^|[^[:alnum:].-])config\.rh7labs\.com.*fleet-audit'
 
 # One positional mode (run|--status|--force) plus an optional role. Role may come
 # from the environment (ROLE=server curl…|bash) or a flag (--role server); it's
@@ -184,7 +184,7 @@ legacy_schedule() {  # prints what unverified schedule is present; false if none
     if [[ $rc -ne 0 && "$ct" != *"no crontab"* ]]; then
       echo "unreadable crontab (${ct:0:120}) — cannot rule out the short-link cron"; return 0
     fi
-    if [[ $rc -eq 0 ]] && grep -qE "$SHORTLINK_CRON_RE" <<<"$ct"; then
+    if [[ $rc -eq 0 ]] && LC_ALL=C grep -qE "$SHORTLINK_CRON_RE" <<<"$ct"; then
       echo "unverified short-link cron (# fleet-audit → config.rh7labs.com/audit)"; return 0
     fi
   fi
